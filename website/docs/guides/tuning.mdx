@@ -18,7 +18,11 @@ The heavy `$facet` aggregations run at this cadence. On very large message/trans
 
 ## `REFRESH_INTERVAL` (default `30000`)
 
-Cheap `countDocuments` per collection. Going much lower than 10 s is usually wasted load — Prometheus typically scrapes every 15 – 30 s anyway. There's no benefit to refreshing faster than the scrape cadence.
+The default exact count walks the `_id_` index for each unfiltered collection. This avoids reading full documents but still scales with the number of entries.
+
+For dashboards that tolerate approximate totals, set `ESTIMATE_BASIC_COUNTS=true` to read collection metadata instead. Estimates can drift after an unclean shutdown or include orphaned documents on sharded clusters. This setting only affects basic counts. With `TENANT_ID` set, the exporter always counts matching documents exactly and lets MongoDB choose the index.
+
+Going much lower than 10 s is usually wasted load — Prometheus typically scrapes every 15 – 30 s anyway. There's no benefit to refreshing faster than the scrape cadence.
 
 ## `EMIT_PER_USER_METRICS=true`
 

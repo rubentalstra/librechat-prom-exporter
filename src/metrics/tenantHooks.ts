@@ -30,7 +30,7 @@ import {
 //
 // Caveat: Model.estimatedDocumentCount() is an O(1) collection metadata
 // call that does not accept a filter, so it stays tenant-blind. The
-// exporter uses it in exactly one place (total conversation count).
+// basic collector only enables estimates when TENANT_ID is unset.
 export function installTenantHooks(tenantId: string): void {
   const match = { tenantId };
   const models: Model<unknown>[] = [

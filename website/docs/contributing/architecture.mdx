@@ -22,7 +22,7 @@ src/
 │   └── metricsAuth.ts     # Optional auth: bearer / basic / OAuth2 / IP allowlist
 └── metrics/
     ├── index.ts           # Orchestrates timed scrapes; reentrancy guards
-    ├── basicMetrics.ts    # ~20 countDocuments per collection
+    ├── basicMetrics.ts    # one count per collection
     ├── advancedMetrics.ts # ~60 metrics via $facet aggregations
     ├── tenantHooks.ts     # Optional schema-level tenant scoping
     ├── indexAssertions.ts # Warns on missing recommended Mongo indexes
@@ -33,7 +33,7 @@ src/
 
 The exporter runs two independent scrape loops at different cadences:
 
-- **Basic** (`src/metrics/basicMetrics.ts`) — cheap `countDocuments` per collection, on `REFRESH_INTERVAL` (default 30 s).
+- **Basic** (`src/metrics/basicMetrics.ts`) — one `countBasic` call per collection, on `REFRESH_INTERVAL` (default 30 s).
 - **Advanced** (`src/metrics/advancedMetrics.ts`) — heavy `$facet` aggregations, on `ADVANCED_REFRESH_INTERVAL` (default `REFRESH_INTERVAL × 10`, i.e. 5 min).
 
 They run on **separate** `setInterval`s so a slow advanced cycle never blocks basic.
@@ -49,7 +49,7 @@ sequenceDiagram
     autonumber
     participant T1 as Basic timer<br/>(every 30s)
     participant T2 as Advanced timer<br/>(every 5min)
-    participant B as basicMetrics<br/>(countDocuments × N)
+    participant B as basicMetrics<br/>(countBasic × N)
     participant A as advancedMetrics<br/>($facet × N)
     participant Reg as Prom registry
     participant P as Prometheus
@@ -58,7 +58,7 @@ sequenceDiagram
 
     T1->>B: tick
     activate B
-    B->>B: Promise.all(N × countDocuments)
+    B->>B: Promise.all(N × countBasic)
     B->>Reg: gauge.set(...)
     B-->>T1: done (≤1s)
     deactivate B
@@ -116,7 +116,7 @@ The label is **stripped of trailing parentheticals** via regex (e.g. `"User map 
 Two env flags exist specifically to control Prometheus series count:
 
 - **`EMIT_PER_USER_METRICS=true`** enables four `id`-labeled gauges (one series per user — unbounded). Default off. The `*_by_email_domain` variants are bounded by company domains and stay on.
-- **`TENANT_ID=<id>`** installs schema-level pre-hooks (`src/metrics/tenantHooks.ts`) that inject `{ $match: { tenantId } }` into every `aggregate`, `find*`, and `count*` for every model. **Caveat:** `estimatedDocumentCount()` is tenant-blind by design (collection metadata, accepts no filter). The exporter avoids it; if you need a count, use `countDocuments({})` so tenant hooks apply.
+- **`TENANT_ID=<id>`** installs schema-level pre-hooks (`src/metrics/tenantHooks.ts`) that inject `{ $match: { tenantId } }` into every `aggregate`, `find*`, and `count*` for every model. **Caveat:** `estimatedDocumentCount()` is tenant-blind by design (collection metadata, accepts no filter). Use `countBasic` for basic collection totals. It explicitly filters by tenant when configured. Only unscoped totals can use the `_id_` hint or opt into estimates via `ESTIMATE_BASIC_COUNTS`.
 
 When you add a new metric that includes a user-level label, decide up front whether it goes behind `EMIT_PER_USER_METRICS` (per-user) or stays default-on (per-domain only). See [Adding a metric → Cardinality budget](./adding-a-metric#cardinality-budget) for the decision rule.
 

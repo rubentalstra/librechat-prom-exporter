@@ -13,6 +13,7 @@ describe("loadConfig", () => {
     expect(cfg.MONGO_URI).toBe("mongodb://localhost:27017/librechat");
     expect(cfg.MONGO_POOL_SIZE).toBe(50);
     expect(cfg.REFRESH_INTERVAL).toBe(30_000);
+    expect(cfg.ESTIMATE_BASIC_COUNTS).toBe(false);
     expect(cfg.ADVANCED_REFRESH_INTERVAL).toBe(300_000);
     expect(cfg.LOG_LEVEL).toBe("info");
     expect(cfg.LOG_TIMINGS).toBe(false);

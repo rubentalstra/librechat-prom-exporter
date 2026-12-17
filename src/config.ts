@@ -70,6 +70,7 @@ const Schema = z
     METRICS_PORT: portSchema.optional(),
 
     REFRESH_INTERVAL: positiveInt.default(30_000),
+    ESTIMATE_BASIC_COUNTS: boolish.default(false),
     ADVANCED_REFRESH_INTERVAL: positiveInt.optional(),
     CARDINALITY_REFRESH_INTERVAL: positiveInt.optional(),
 
