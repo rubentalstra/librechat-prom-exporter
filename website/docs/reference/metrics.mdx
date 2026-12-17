@@ -12,13 +12,13 @@ Every metric exposed at `/metrics`, grouped by category. Type is one of `gauge`,
 For exact emission code, click any metric name (or use the **View on GitHub** button on referenced code blocks). The Architecture page explains the two-tier scrape model — basic metrics refresh every 30 s, advanced every 5 min by default.
 :::
 
-## Basic metrics (cheap counts, 30 s refresh)
+## Basic metrics (30 s refresh)
 
-Source: `src/metrics/basicMetrics.ts`.
+Source: `src/metrics/basicMetrics.ts`. These counts are exact by default. They are approximate when `ESTIMATE_BASIC_COUNTS=true` and `TENANT_ID` is unset.
 
 | Metric                             | Type  | Description                          |
 | ---------------------------------- | ----- | ------------------------------------ |
-| `librechat_user_count`             | gauge | Total users (`User.countDocuments`). |
+| `librechat_user_count`             | gauge | Total registered users in LibreChat. |
 | `librechat_action_count`           | gauge | Total actions.                       |
 | `librechat_agent_count`            | gauge | Total agents.                        |
 | `librechat_assistant_count`        | gauge | Total assistants.                    |

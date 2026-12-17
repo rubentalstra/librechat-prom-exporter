@@ -1,5 +1,7 @@
+import type { Model } from "mongoose";
 import client from "prom-client";
 
+import { getConfig } from "../config.js";
 import { logger } from "../logger.js";
 import {
   User,
@@ -107,6 +109,19 @@ export const basicGauges = {
   }),
 };
 
+function countBasic<T>(model: Model<T>) {
+  const { TENANT_ID, ESTIMATE_BASIC_COUNTS } = getConfig();
+  // Metadata cannot be scoped. Leave index selection to MongoDB for tenant queries.
+  if (TENANT_ID) {
+    return model.countDocuments({ tenantId: TENANT_ID });
+  }
+  if (ESTIMATE_BASIC_COUNTS) {
+    return model.estimatedDocumentCount();
+  }
+  // An empty filter otherwise allows a full collection scan.
+  return model.countDocuments({}).hint("_id_");
+}
+
 export async function updateBasicMetrics(): Promise<void> {
   try {
     const [
@@ -131,26 +146,26 @@ export async function updateBasicMetrics(): Promise<void> {
       toolCallCount,
       transactionCount,
     ] = await Promise.all([
-      User.countDocuments({}),
-      Action.countDocuments({}),
-      Agent.countDocuments({}),
-      Assistant.countDocuments({}),
-      Balance.countDocuments({}),
-      Banner.countDocuments({}),
-      ConversationTag.countDocuments({}),
-      Conversation.countDocuments({}),
-      File.countDocuments({}),
-      Key.countDocuments({}),
-      Message.countDocuments({}),
-      PluginAuth.countDocuments({}),
-      Preset.countDocuments({}),
-      PromptGroup.countDocuments({}),
-      Prompt.countDocuments({}),
-      Session.countDocuments({}),
-      SharedLink.countDocuments({}),
-      Token.countDocuments({}),
-      ToolCall.countDocuments({}),
-      Transaction.countDocuments({}),
+      countBasic(User),
+      countBasic(Action),
+      countBasic(Agent),
+      countBasic(Assistant),
+      countBasic(Balance),
+      countBasic(Banner),
+      countBasic(ConversationTag),
+      countBasic(Conversation),
+      countBasic(File),
+      countBasic(Key),
+      countBasic(Message),
+      countBasic(PluginAuth),
+      countBasic(Preset),
+      countBasic(PromptGroup),
+      countBasic(Prompt),
+      countBasic(Session),
+      countBasic(SharedLink),
+      countBasic(Token),
+      countBasic(ToolCall),
+      countBasic(Transaction),
     ]);
     basicGauges.users.set(userCount);
     basicGauges.actions.set(actionCount);
