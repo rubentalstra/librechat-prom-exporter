@@ -13,7 +13,7 @@ Built with Express, Mongoose, and prom-client. Designed for production: helmet, 
 
 ## Features
 
-- **Basic metrics** — `countDocuments` per LibreChat collection (users, conversations, messages, transactions, …) on a cheap fast loop.
+- **Basic metrics** — one count per LibreChat collection (users, conversations, messages, transactions, …) on a fast loop.
 - **Advanced metrics** — heavy `$facet` aggregations on a separate slower loop so the cheap counts never block the expensive ones.
 - **Optional auth** — four methods (static bearer, HTTP Basic, OAuth2/OIDC JWT, IP allowlist). Off by default; opt in via env vars.
 - **Multi-tenant scoping** — set `TENANT_ID` and every aggregate / find / count gets a `tenantId` filter injected automatically.
