@@ -179,4 +179,4 @@ These describe the exporter itself, not LibreChat. Always emitted.
 | `librechat_exporter_section_duration_seconds`         | histogram | `section`           | Per-section timings inside advanced (e.g. `User map loaded`, `Transaction Cost Metrics`). Trailing parentheticals are stripped to keep cardinality bounded. |
 | `librechat_exporter_missing_indexes`                  | gauge     | `collection`, `key` | `1` when a recommended index is absent on a collection. Asserted at boot from `src/metrics/indexAssertions.ts`.                                             |
 
-Plus the [`prom-client` default metrics](https://github.com/siimon/prom-client#default-metrics) (`process_*`, `nodejs_*`).
+Plus the [default metrics from `@prometheus-io/client`](https://github.com/prometheus/client_js#default-metrics) (`process_*`, `nodejs_*`).

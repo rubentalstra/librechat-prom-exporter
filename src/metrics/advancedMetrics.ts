@@ -1,4 +1,5 @@
-import client from "prom-client";
+import client from "@prometheus-io/client";
+import type { PipelineStage } from "mongoose";
 
 import { getConfig } from "../config.js";
 import { logger } from "../logger.js";
@@ -1614,7 +1615,7 @@ export async function updateAdvancedMetrics(): Promise<void> {
               },
             },
           },
-        },
+        } as PipelineStage.Group, // MongoDB supports $percentile; Mongoose 8's group type omits it.
       ]).catch(() => [] as Array<{ p: number[] }>),
       Message.aggregate([
         {
@@ -2001,7 +2002,7 @@ export async function updateAdvancedMetrics(): Promise<void> {
               },
             },
           },
-        },
+        } as PipelineStage.Group,
       ]).catch(() => [] as Array<{ p: number[] }>),
     ]);
 
