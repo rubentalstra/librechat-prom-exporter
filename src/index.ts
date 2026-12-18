@@ -1,9 +1,9 @@
+import client from "@prometheus-io/client";
 import compression from "compression";
 import express, { NextFunction, Request, RequestHandler, Response } from "express";
 import rateLimit from "express-rate-limit";
 import helmet from "helmet";
 import mongoose from "mongoose";
-import client from "prom-client";
 
 import { getConfig } from "./config.js";
 import { logger } from "./logger.js";

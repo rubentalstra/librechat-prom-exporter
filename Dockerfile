@@ -1,19 +1,17 @@
-# syntax=docker/dockerfile:1.7
+# syntax=docker/dockerfile:1.29.0
 
 # Stage 1: Build TypeScript
-FROM node:26-alpine AS builder
+FROM node:26.15.1-alpine AS builder
 
 ENV PNPM_HOME="/pnpm"
 ENV PATH="$PNPM_HOME/bin:$PATH"
-# Alpine's node image doesn't ship corepack; install it from npm before
-# enabling it (pnpm docs also recommend the latest corepack to avoid the
-# Node-bundled corepack's stale-signature issue).
-RUN npm install -g corepack@latest && corepack enable
+# Node 26 doesn't bundle Corepack.
+RUN npm install -g corepack@0.37.0 && corepack enable
 
 WORKDIR /app
 
 # Workspace metadata first so the pnpm install layer is cache-friendly.
-COPY package.json pnpm-lock.yaml pnpm-workspace.yaml .npmrc ./
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY website/package.json ./website/
 
 # Install only the exporter workspace package (and its deps) — `--filter
@@ -31,23 +29,21 @@ RUN pnpm run build
 # Stage 2: Install production dependencies only
 # Uses the same uid as the runtime base (chainguard uid 65532) so the
 # files copied across already have correct ownership at runtime.
-FROM node:26-alpine AS deps
+FROM node:26.15.1-alpine AS deps
 
 ENV PNPM_HOME="/pnpm"
 ENV PATH="$PNPM_HOME/bin:$PATH"
-# Alpine's node image doesn't ship corepack; install it from npm before
-# enabling it (pnpm docs also recommend the latest corepack to avoid the
-# Node-bundled corepack's stale-signature issue).
-RUN npm install -g corepack@latest && corepack enable
+RUN npm install -g corepack@0.37.0 && corepack enable
 
 WORKDIR /app
 
-COPY package.json pnpm-lock.yaml pnpm-workspace.yaml .npmrc ./
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY website/package.json ./website/
 
 RUN --mount=type=cache,id=pnpm,target=/pnpm/store \
-    pnpm install --prod --frozen-lockfile --filter "librechat-prom-exporter..." --ignore-scripts && \
-    rm -rf /tmp/* /var/cache/apk/* && \
+    pnpm install --prod --frozen-lockfile --filter "librechat-prom-exporter..." --ignore-scripts
+
+RUN rm -rf /tmp/* /var/cache/apk/* && \
     find /app/node_modules -name "test" -type d -prune -exec rm -rf {} + 2>/dev/null || true && \
     find /app/node_modules -name "tests" -type d -prune -exec rm -rf {} + 2>/dev/null || true && \
     find /app/node_modules -name "__tests__" -type d -prune -exec rm -rf {} + 2>/dev/null || true && \
@@ -59,14 +55,14 @@ RUN --mount=type=cache,id=pnpm,target=/pnpm/store \
 # Stage 3: Chainguard hardened minimal Node runtime
 # Why Chainguard: their public images are rebuilt daily from source against
 # the latest upstream CVE fixes, so we don't sit on a distroless base whose
-# rebuild cadence trails Debian security patches by days/weeks. Currently
-# tracks Node 26.x.
+# rebuild cadence trails Debian security patches by days/weeks. Keep this
+# digest in sync with .nvmrc; it pins the runtime to Node 26.15.1.
 #
 # Image conventions:
 #   - default user: 65532 (nonroot)
 #   - entrypoint:   /usr/bin/node
 #   - no shell; HEALTHCHECK must use array-form invoking node directly
-FROM cgr.dev/chainguard/node:latest AS runtime
+FROM cgr.dev/chainguard/node:latest@sha256:7cd060aa046702da869311ee1e03489472f985498a810ccd2bd5d926215ce21c AS runtime
 
 # OCI image metadata. The CD pipeline overrides these via
 # docker/metadata-action so the registry sees commit-pinned values; the

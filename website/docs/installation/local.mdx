@@ -18,9 +18,10 @@ cd librechat-prom-exporter
 ## 2. Install
 
 ```bash
-nvm use     # picks up Node 25 from .nvmrc
-corepack enable   # one-time; lets Node manage the pnpm binary pinned in package.json
-pnpm install
+nvm install  # installs and selects Node 26.15.1 from .nvmrc
+npm install -g corepack@0.37.0  # one-time; Node 26 doesn't bundle Corepack
+corepack enable
+pnpm install --frozen-lockfile
 ```
 
 ## 3. Configure

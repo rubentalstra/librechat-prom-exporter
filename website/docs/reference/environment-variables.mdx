@@ -8,6 +8,8 @@ sidebar_position: 1
 
 All settings are read from environment variables at boot. The exporter uses [zod](https://github.com/colinhacks/zod) to validate them and fails fast with a clear error if anything is invalid. Provide them via a `.env` file (loaded by `dotenv`) or your container runtime.
 
+For `MONGO_URI`, use `mongodb://` with explicit hosts rather than `mongodb+srv://`. The driver used by Mongoose 8 has a [known SRV validation vulnerability](https://github.com/advisories/GHSA-qmhq-mh7j-xr7c); explicit hosts avoid the affected SRV lookup.
+
 ## Core
 
 | Variable                       | Default                                          | Description                                                                                                                                                                                                                   |
