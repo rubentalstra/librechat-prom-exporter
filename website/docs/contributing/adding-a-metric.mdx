@@ -93,9 +93,7 @@ __mark("My new section");
 const myAgg = await Message.aggregate(
   [
     {
-      $match: {
-        /* filter */
-      },
+      $match: {/* filter */},
     },
     { $group: { _id: "$dimension", count: { $sum: 1 } } },
   ],

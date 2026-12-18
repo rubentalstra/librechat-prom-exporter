@@ -1,5 +1,5 @@
+import client from "@prometheus-io/client";
 import type { Model } from "mongoose";
-import client from "prom-client";
 
 import { getConfig } from "../config.js";
 import { logger } from "../logger.js";

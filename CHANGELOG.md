@@ -13,6 +13,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Per-domain balance metric** `librechat_balance_credits_by_email_domain{email_domain}` (always-on, advanced tier) — total outstanding `tokenCredits` summed per user email domain.
 - **`librechat-balance-dashboard.json`** — a dedicated Grafana dashboard for balances (records, total / average outstanding credits, credits by domain, top users), documented on the [Grafana dashboard](https://rubentalstra.github.io/librechat-prom-exporter/docs/dashboard) page.
 
+### Changed
+
+- Source installs now require **Node.js 26.15.1 or later**. Local development, CI, and Docker use Node 26.15.1 LTS with pnpm 12.30.1.
+- Updated exporter and docs dependencies. The metrics library moved to `@prometheus-io/client`, the maintained successor to `prom-client`.
+- Updated the Dockerfile frontend to 1.29.0 and the Compose Prometheus image to 3.17.0.
+- Mongoose stays on 8.x for LibreChat schema compatibility; TypeScript stays on 6.0 for typescript-eslint compatibility. Use `mongodb://` with explicit hosts instead of `mongodb+srv://` to avoid [GHSA-qmhq-mh7j-xr7c](https://github.com/advisories/GHSA-qmhq-mh7j-xr7c) until the compatible driver line is patched.
+
 ### Fixed
 
 - **CVEs in transitive dependencies**, pinned via new `overrides` in `pnpm-workspace.yaml` (pnpm v11 no longer reads `pnpm.overrides` from `package.json`):
