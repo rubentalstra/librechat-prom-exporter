@@ -14,7 +14,7 @@ The most valuable thing a non-maintainer can do is file a bug that doesn't waste
 
 - **Reproducer** — exact steps to make the issue happen, ideally with a minimal `docker-compose.yml`.
 - **MongoDB version** — `db.version()` output. Many issues (percentile gauges reporting 0, etc.) are version-specific.
-- **Exporter version** — image tag (e.g. `ghcr.io/rubentalstra/librechat-prom-exporter:0.10.3`) or commit SHA if building from source.
+- **Exporter version** — image tag (e.g. `ghcr.io/rubentalstra/librechat-prom-exporter:0.11.0`) or commit SHA if building from source.
 - **Env vars in play** — at least the auth-related ones, `TENANT_ID`, `EMIT_PER_USER_METRICS`. Redact secrets.
 - **Log excerpt** — the pino JSON lines from the moment of failure.
 - **Expected vs actual** — what metric value did you expect, what did you get, what made you think the expected value was right.

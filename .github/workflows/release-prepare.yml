@@ -42,12 +42,11 @@ jobs:
           node-version-file: ".nvmrc"
           cache: "pnpm"
 
-      - name: Bump root package.json
-        run: pnpm version --no-git-tag-version "$VERSION"
-
       - name: Install (workspace, root)
         run: pnpm install --frozen-lockfile
 
+      # Before the version bump: docusaurus.config.ts takes the latest docs
+      # version from package.json and fails if its snapshot doesn't exist yet.
       - name: Snapshot docs site
         run: |
           set -euo pipefail
@@ -55,7 +54,11 @@ jobs:
             echo "Snapshot version-${MAJOR_MINOR} already exists; skipping."
           else
             pnpm --filter ./website docusaurus docs:version "$MAJOR_MINOR"
+            pnpm exec prettier --write website/versions.json
           fi
+
+      - name: Bump root package.json
+        run: pnpm version --no-git-tag-version --no-git-checks "$VERSION"
 
       # Note: PRs opened with GITHUB_TOKEN do NOT trigger other workflows
       # (GitHub anti-loop protection). To run CI on the release PR, either

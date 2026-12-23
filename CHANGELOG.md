@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-23
+
 ### Added
 
 - `ESTIMATE_BASIC_COUNTS` (default `false`) reads basic collection totals from MongoDB metadata instead of counting documents. Ignored when `TENANT_ID` is set ([#249](https://github.com/rubentalstra/librechat-prom-exporter/issues/249), [#250](https://github.com/rubentalstra/librechat-prom-exporter/pull/250)).
@@ -92,7 +94,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 See the [v0.9.0 GitHub Release](https://github.com/rubentalstra/librechat-prom-exporter/releases/tag/v0.9.0) for notes — releases up to and including v0.9.0 lived only in GitHub Releases.
 
-[Unreleased]: https://github.com/rubentalstra/librechat-prom-exporter/compare/v0.10.3...HEAD
+[Unreleased]: https://github.com/rubentalstra/librechat-prom-exporter/compare/v0.11.0...HEAD
+[0.11.0]: https://github.com/rubentalstra/librechat-prom-exporter/compare/v0.10.3...v0.11.0
 [0.10.3]: https://github.com/rubentalstra/librechat-prom-exporter/compare/v0.10.2...v0.10.3
 [0.10.2]: https://github.com/rubentalstra/librechat-prom-exporter/compare/v0.10.1...v0.10.2
 [0.10.1]: https://github.com/rubentalstra/librechat-prom-exporter/compare/v0.10.0...v0.10.1
