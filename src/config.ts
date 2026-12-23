@@ -73,6 +73,7 @@ const Schema = z
     ESTIMATE_BASIC_COUNTS: boolish.default(false),
     ADVANCED_REFRESH_INTERVAL: positiveInt.optional(),
     CARDINALITY_REFRESH_INTERVAL: positiveInt.optional(),
+    ALLTIME_REFRESH_INTERVAL: positiveInt.optional(),
 
     EMIT_PER_USER_METRICS: boolish.default(false),
     ANONYMIZE_EMAIL_LABEL: boolish.default(true),
@@ -142,6 +143,7 @@ const Schema = z
 export type Config = z.infer<typeof Schema> & {
   ADVANCED_REFRESH_INTERVAL: number;
   CARDINALITY_REFRESH_INTERVAL: number;
+  ALLTIME_REFRESH_INTERVAL: number;
 };
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
@@ -157,7 +159,15 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const data = parsed.data;
   const advanced = data.ADVANCED_REFRESH_INTERVAL ?? data.REFRESH_INTERVAL * 10;
   const cardinality = data.CARDINALITY_REFRESH_INTERVAL ?? advanced;
-  return { ...data, ADVANCED_REFRESH_INTERVAL: advanced, CARDINALITY_REFRESH_INTERVAL: cardinality };
+  // All-time scans (whole messages / transactions collections) default to the
+  // advanced cadence, so behaviour is unchanged unless this is set higher.
+  const allTime = Math.max(data.ALLTIME_REFRESH_INTERVAL ?? advanced, advanced);
+  return {
+    ...data,
+    ADVANCED_REFRESH_INTERVAL: advanced,
+    CARDINALITY_REFRESH_INTERVAL: cardinality,
+    ALLTIME_REFRESH_INTERVAL: allTime,
+  };
 }
 
 let cached: Config | undefined;
