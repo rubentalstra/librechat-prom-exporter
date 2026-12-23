@@ -1,70 +1,30 @@
-import type { Aggregate, Model, Query } from "mongoose";
+import type { Aggregate, Query, Schema } from "mongoose";
 
-import {
-  Action,
-  Agent,
-  Assistant,
-  Balance,
-  Banner,
-  ConversationTag,
-  Conversation,
-  File,
-  Key,
-  Message,
-  PluginAuth,
-  Preset,
-  PromptGroup,
-  Prompt,
-  Session,
-  SharedLink,
-  Token,
-  ToolCall,
-  Transaction,
-  User,
-} from "../models/index.js";
+import { getConfig } from "../config.js";
 
-// Schema-level pre-hooks that prepend / merge a tenantId filter into
-// every aggregate, find* and count* query. Only installed when the
-// TENANT_ID env is set; otherwise the exporter behaves identically to
-// pre-tenant code.
-//
-// Caveat: Model.estimatedDocumentCount() is an O(1) collection metadata
-// call that does not accept a filter, so it stays tenant-blind. The
-// exporter uses it in exactly one place (total conversation count).
-export function installTenantHooks(tenantId: string): void {
-  const match = { tenantId };
-  const models: Model<unknown>[] = [
-    Action,
-    Agent,
-    Assistant,
-    Balance,
-    Banner,
-    ConversationTag,
-    Conversation,
-    File,
-    Key,
-    Message,
-    PluginAuth,
-    Preset,
-    PromptGroup,
-    Prompt,
-    Session,
-    SharedLink,
-    Token,
-    ToolCall,
-    Transaction,
-    User,
-  ] as Model<unknown>[];
-
-  for (const model of models) {
-    model.schema.pre("aggregate", function (this: Aggregate<unknown>) {
-      this.pipeline().unshift({ $match: match });
-    });
-    model.schema.pre(/^find/, function (this: Query<unknown, unknown>) {
-      this.where(match);
-    });
-    model.schema.pre(/^count/, function (this: Query<unknown, unknown>) {
-      this.where(match);
-    });
-  }
+/**
+ * Schema plugin that scopes every aggregate, find*, count* and distinct call
+ * to `TENANT_ID`. A no-op when `TENANT_ID` is unset.
+ *
+ * It must be registered with `mongoose.plugin()` BEFORE the models are
+ * compiled (see ../models/index.ts): Mongoose copies a schema's hooks into the
+ * model at compile time, so hooks added afterwards are silently ignored.
+ *
+ * Caveat: Model.estimatedDocumentCount() is an O(1) collection metadata
+ * call that does not accept a filter, so it stays tenant-blind. The
+ * basic collector only enables estimates when TENANT_ID is unset.
+ */
+export function tenantScopePlugin(schema: Schema): void {
+  schema.pre("aggregate", function (this: Aggregate<unknown>) {
+    const { TENANT_ID } = getConfig();
+    if (TENANT_ID) {
+      this.pipeline().unshift({ $match: { tenantId: TENANT_ID } });
+    }
+  });
+  schema.pre(/^(find|count|distinct)/, function (this: Query<unknown, unknown>) {
+    const { TENANT_ID } = getConfig();
+    if (TENANT_ID) {
+      this.where({ tenantId: TENANT_ID });
+    }
+  });
 }

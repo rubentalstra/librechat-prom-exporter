@@ -10,7 +10,7 @@ const REPO_URL = `https://github.com/${ORG}/${REPO}`;
 
 // Single source of truth for the version label in the navbar dropdown
 // and any other place we mention "current version". Reads from the root
-// package.json so a `npm version` bump (or the Prepare-release workflow)
+// package.json so a `pnpm version` bump (or the Prepare-release workflow)
 // updates the docs site automatically — no static strings to update by
 // hand. Falls back gracefully if the field is missing.
 const require = createRequire(import.meta.url);
@@ -19,7 +19,7 @@ const APP_VERSION = rootPkg.version; // e.g. "0.10.0"
 const APP_MAJOR_MINOR = APP_VERSION.split(".").slice(0, 2).join("."); // e.g. "0.10"
 const LATEST_VERSION_LABEL = `${APP_MAJOR_MINOR} (Latest)`;
 
-// Lighthouse CI runs `npm run build` and serves the resulting `build/`
+// Lighthouse CI runs `pnpm build` and serves the resulting `build/`
 // directly at `/` via lhci's built-in static server — it has no way to
 // mount under a sub-path. Setting LIGHTHOUSE_BUILD=true makes Docusaurus
 // emit a build with baseUrl "/" so internal links resolve under the

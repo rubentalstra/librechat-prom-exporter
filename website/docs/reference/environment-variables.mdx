@@ -8,36 +8,45 @@ sidebar_position: 1
 
 All settings are read from environment variables at boot. The exporter uses [zod](https://github.com/colinhacks/zod) to validate them and fails fast with a clear error if anything is invalid. Provide them via a `.env` file (loaded by `dotenv`) or your container runtime.
 
+Defaults below are the application's own. The Docker image sets `PORT=9087` and `NODE_ENV=production`, and `.env.example` sets `PORT=9087`.
+
 ## Core
 
-| Variable                       | Default                                          | Description                                                                                                                                                                                                                   |
-| ------------------------------ | ------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `MONGO_URI`                    | `mongodb://host.docker.internal:27017/librechat` | Connection string for your LibreChat MongoDB database.                                                                                                                                                                        |
-| `PORT`                         | `9087`                                           | The port on which the exporter runs and exposes `/metrics`.                                                                                                                                                                   |
-| `MONGO_POOL_SIZE`              | `50`                                             | `maxPoolSize` passed to `mongoose.connect`.                                                                                                                                                                                   |
-| `REFRESH_INTERVAL`             | `30000`                                          | Interval in ms for the **basic** metrics scrape (cheap, runs often).                                                                                                                                                          |
-| `ADVANCED_REFRESH_INTERVAL`    | `REFRESH_INTERVAL × 10`                          | Interval in ms for the **advanced** metrics scrape (heavy `$facet` aggregations, runs on a separate timer so a slow advanced cycle never blocks basic).                                                                       |
-| `CARDINALITY_REFRESH_INTERVAL` | `ADVANCED_REFRESH_INTERVAL`                      | Interval in ms for the **cardinality** scrape (per-user `id`-labeled metrics). A no-op (no Mongo queries) when `EMIT_PER_USER_METRICS=false`.                                                                                 |
-| `LOG_TIMINGS`                  | `false`                                          | When `true`, prints per-scrape and per-section timing logs. Per-section durations are always exposed as the `librechat_exporter_section_duration_seconds` histogram regardless. Accepts `true` or `false` (case-insensitive). |
+| Variable                       | Default                               | Description                                                                                                                                                                  |
+| ------------------------------ | ------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `MONGO_URI`                    | `mongodb://localhost:27017/librechat` | Connection string for your LibreChat MongoDB database. See [Connection string](#connection-string).                                                                          |
+| `PORT`                         | `3000`                                | Port for `/health` and, unless `METRICS_PORT` is set, `/metrics`.                                                                                                            |
+| `NODE_ENV`                     | `development`                         | `development`, `production` or `test`. `production` logs JSON; other values pretty-print using the `pino-pretty` dev dependency.                                             |
+| `LOG_LEVEL`                    | `info`                                | `trace`, `debug`, `info`, `warn`, `error` or `fatal`.                                                                                                                        |
+| `MONGO_POOL_SIZE`              | `50`                                  | `maxPoolSize` passed to `mongoose.connect`.                                                                                                                                  |
+| `REFRESH_INTERVAL`             | `30000`                               | Interval in ms for the **basic** scrape.                                                                                                                                     |
+| `ESTIMATE_BASIC_COUNTS`        | `false`                               | Use MongoDB metadata for approximate basic collection totals. Ignored when `TENANT_ID` is set.                                                                               |
+| `ADVANCED_REFRESH_INTERVAL`    | `REFRESH_INTERVAL × 10`               | Interval in ms for the **advanced** scrape (heavy aggregations on a separate timer).                                                                                         |
+| `CARDINALITY_REFRESH_INTERVAL` | `ADVANCED_REFRESH_INTERVAL`           | Interval in ms for the **cardinality** scrape (per-user `id`-labeled metrics). Issues no MongoDB queries when `EMIT_PER_USER_METRICS=false`.                                 |
+| `LOG_TIMINGS`                  | `false`                               | Log scrape timings. Per-section timings are logged at debug level, so they also need `LOG_LEVEL=debug`. `librechat_exporter_section_duration_seconds` is exposed regardless. |
+
+### Connection string
+
+Prefer `mongodb://` with explicit hosts. `mongodb+srv://` works, but the 6.x MongoDB driver used by Mongoose 8 is affected by [GHSA-qmhq-mh7j-xr7c](https://github.com/advisories/GHSA-qmhq-mh7j-xr7c), which has no fix in that release line. Exploiting it requires an attacker who controls the DNS responses the exporter receives. Explicit hosts avoid the SRV lookup altogether.
 
 ## Cardinality and tenancy
 
 | Variable                | Default   | Description                                                                                                                                                                                                                                                                           |
 | ----------------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `EMIT_PER_USER_METRICS` | `false`   | When `true`, emits four high-cardinality `id`-labeled metrics — one Prometheus series per user. **Off by default** to protect large deployments. See [Cardinality](#cardinality) below.                                                                                               |
-| `ANONYMIZE_EMAIL_LABEL` | `true`    | Controls the value of the `id` label on the four cardinality metrics. When `true` (default), the value is the user's Mongo `_id` (24-char ObjectId). When `false`, it's the real email address. The label name stays `id` either way so dashboards don't need to change.              |
+| `EMIT_PER_USER_METRICS` | `false`   | When `true`, emits five high-cardinality `id`-labeled metrics — one Prometheus series per user. **Off by default** to protect large deployments. See [Cardinality](#cardinality) below.                                                                                               |
+| `ANONYMIZE_EMAIL_LABEL` | `true`    | Controls the value of the `id` label on the five cardinality metrics. When `true` (default), the value is the user's Mongo `_id` (24-char ObjectId). When `false`, it's the real email address. The label name stays `id` either way so dashboards don't need to change.              |
 | `METRICS_USER_ID_SALT`  | _(unset)_ | Optional secret salt. When set, the `id` label becomes a **pseudonymous 16-char HMAC-SHA256** hex value instead of the raw MongoDB id or email. This prevents anyone with `/metrics` access from cross-referencing users against the database, even if `ANONYMIZE_EMAIL_LABEL=false`. |
-| `TENANT_ID`             | _(unset)_ | When set, installs mongoose schema hooks that scope every aggregate / find / count query to the named tenant. Leave unset on single-tenant LibreChat installs (the default).                                                                                                          |
+| `TENANT_ID`             | _(unset)_ | When set, installs mongoose schema hooks that scope every aggregate / find / count / distinct query to the named tenant. Leave unset on single-tenant LibreChat installs (the default).                                                                                               |
 
 ## HTTP server hardening
 
-| Variable                | Default    | Description                                                                                                                                                                                                                    |
-| ----------------------- | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `METRICS_PORT`          | _(unset)_  | Optional second port for `/metrics` only. If set and different from `PORT`, `/metrics` binds there and `/health` stays on `PORT`. Useful for k8s sidecar / internal-only metrics scraping.                                     |
-| `TRUST_PROXY`           | `loopback` | Value passed to `app.set('trust proxy', ...)`. Set when running behind a reverse proxy so `req.ip` (and the IP allowlist) see real clients. Accepts `true`, `false`, a CIDR list, or `loopback` / `linklocal` / `uniquelocal`. |
-| `RATE_LIMIT_WINDOW_MS`  | `60000`    | Per-IP rate-limit window in ms.                                                                                                                                                                                                |
-| `RATE_LIMIT_MAX`        | `120`      | Max requests per IP to `/metrics` per window.                                                                                                                                                                                  |
-| `HEALTH_RATE_LIMIT_MAX` | `600`      | Max requests per IP to `/health` per window.                                                                                                                                                                                   |
+| Variable                | Default    | Description                                                                                                                                                                                                                              |
+| ----------------------- | ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `METRICS_PORT`          | _(unset)_  | Optional second port for `/metrics` only. If set and different from `PORT`, `/metrics` binds there and `/health` stays on `PORT`. Useful for k8s sidecar / internal-only metrics scraping.                                               |
+| `TRUST_PROXY`           | `loopback` | Value passed to `app.set('trust proxy', ...)`. Set when running behind a reverse proxy so `req.ip` (and the IP allowlist) see real clients. Accepts a comma-separated list of IPs or CIDRs, or `loopback` / `linklocal` / `uniquelocal`. |
+| `RATE_LIMIT_WINDOW_MS`  | `60000`    | Per-IP rate-limit window in ms.                                                                                                                                                                                                          |
+| `RATE_LIMIT_MAX`        | `120`      | Max requests per IP to `/metrics` per window.                                                                                                                                                                                            |
+| `HEALTH_RATE_LIMIT_MAX` | `600`      | Max requests per IP to `/health` per window.                                                                                                                                                                                             |
 
 ## Auth (all optional)
 
@@ -71,9 +80,10 @@ EMIT_PER_USER_METRICS=false
 Prometheus charges (and slows down) per **unique label combination**, not per metric. Adding a per-user label creates one time series per value — easily tens of thousands on a busy LibreChat install.
 :::
 
-Four metrics carry an `id` label and emit one Prometheus series per user. On large deployments this grows unbounded, so they are gated behind `EMIT_PER_USER_METRICS=true`:
+Five metrics carry an `id` label and emit one Prometheus series per user. On large deployments this grows unbounded, so they are gated behind `EMIT_PER_USER_METRICS=true`:
 
 - `librechat_transaction_cost_by_user{id}`
+- `librechat_transaction_token_sum_by_user{id}`
 - `librechat_transaction_token_sum_by_model_user{model,tokenType,id}`
 - `librechat_agent_usage_by_user_count{agent,id}`
 - `librechat_balance_credits_by_user{id}`

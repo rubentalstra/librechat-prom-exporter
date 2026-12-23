@@ -9,15 +9,55 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `ESTIMATE_BASIC_COUNTS` (default `false`) reads basic collection totals from MongoDB metadata instead of counting documents. Ignored when `TENANT_ID` is set ([#249](https://github.com/rubentalstra/librechat-prom-exporter/issues/249), [#250](https://github.com/rubentalstra/librechat-prom-exporter/pull/250)).
+
+### Changed
+
+- Exact basic counts now use the `_id_` index when `TENANT_ID` is unset, avoiding full document scans ([#250](https://github.com/rubentalstra/librechat-prom-exporter/pull/250)).
+- **Running from source now requires Node.js 26 LTS or later** (previously 24). Development, CI and Docker all use Node 26 with pnpm 12.30.1 and Corepack 0.37.0 ([#251](https://github.com/rubentalstra/librechat-prom-exporter/pull/251)).
+- Replaced the deprecated `prom-client` with its official successor, `@prometheus-io/client` ([#251](https://github.com/rubentalstra/librechat-prom-exporter/pull/251)).
+- Updated exporter and docs dependencies, the Dockerfile base images and the Compose Prometheus image (3.17.0) ([#251](https://github.com/rubentalstra/librechat-prom-exporter/pull/251)).
+- Mongoose stays on 8.x because `@librechat/data-schemas` requires `mongoose ^8.24.9`; TypeScript stays on 6.0 because `typescript-eslint` requires a version below 6.1.
+
+### Fixed
+
+- **`TENANT_ID` now scopes the advanced and per-user metrics.** The tenant filter was registered after Mongoose had compiled the models and was never applied, so those metrics covered every tenant in the database.
+- **The exporter no longer writes to the LibreChat database.** Connecting used to create every collection and index known to the LibreChat schemas. Anything created by earlier versions is left in place.
+- `librechat_prompt_count` and `librechat_prompt_count_by_type` now count prompts. They previously counted roles, so expect their values to change.
+- Failed basic and advanced scrapes now increment `librechat_exporter_scrape_errors_total` and no longer update `librechat_exporter_last_successful_scrape_timestamp`. Alerts on these metrics may start firing for failures that were hidden before.
+- A conversation without a `messages` array no longer aborts the advanced scrape, and a failed cost query can no longer crash the process.
+- Removed a query for the nonexistent `librechat_project_count` from the main Grafana dashboard.
+
+### Security
+
+- `mongodb+srv://` connection strings are affected by [GHSA-qmhq-mh7j-xr7c](https://github.com/advisories/GHSA-qmhq-mh7j-xr7c), which has no fix in the 6.x MongoDB driver used by Mongoose 8. Exploiting it requires control of the exporter's DNS responses. `mongodb://` with explicit hosts is not affected.
+
+## [0.10.3] - 2026-10-23
+
+### Added
+
+- **Web search metrics** `librechat_web_search_call_count`, `librechat_web_search_unique_users` and their `_30d` variants, plus a `librechat-web-search-dashboard.json` Grafana dashboard ([#243](https://github.com/rubentalstra/librechat-prom-exporter/pull/243)).
+
+## [0.10.2] - 2026-07-29
+
+### Added
+
 - **Per-user balance metric** `librechat_balance_credits_by_user{id}` (gated by `EMIT_PER_USER_METRICS`, cardinality tier) — each user's current balance in raw `tokenCredits`. Users without a balance record emit no series; a user with a zero-credit record emits `0`.
 - **Per-domain balance metric** `librechat_balance_credits_by_email_domain{email_domain}` (always-on, advanced tier) — total outstanding `tokenCredits` summed per user email domain.
 - **`librechat-balance-dashboard.json`** — a dedicated Grafana dashboard for balances (records, total / average outstanding credits, credits by domain, top users), documented on the [Grafana dashboard](https://rubentalstra.github.io/librechat-prom-exporter/docs/dashboard) page.
+- **Per-user token metric** `librechat_transaction_token_sum_by_user{id}` (gated by `EMIT_PER_USER_METRICS`, cardinality tier) — total tokens per user across all models and token types ([#238](https://github.com/rubentalstra/librechat-prom-exporter/pull/238)).
 
 ### Fixed
 
 - **CVEs in transitive dependencies**, pinned via new `overrides` in `pnpm-workspace.yaml` (pnpm v11 no longer reads `pnpm.overrides` from `package.json`):
   - `form-data` `4.0.5` → `4.0.6` — [GHSA-hmw2-7cc7-3qxx](https://github.com/advisories/GHSA-hmw2-7cc7-3qxx) (CRLF injection), pulled in transitively via `axios` (used by `librechat-data-provider`/`@librechat/data-schemas`); shipped in the production image.
   - Docs-site (Docusaurus) build toolchain only, not shipped in the exporter's runtime image, but tripped `pnpm audit --prod --audit-level=high` in CI: `shell-quote` `1.8.3` → `1.9.0` ([GHSA-w7jw-789q-3m8p](https://github.com/advisories/GHSA-w7jw-789q-3m8p), critical), `serialize-javascript` `6.0.2` → `7.0.7` ([GHSA-5c6j-r48x-rmvq](https://github.com/advisories/GHSA-5c6j-r48x-rmvq)), `undici` `7.25.0` → `7.28.0` ([GHSA-vmh5-mc38-953g](https://github.com/advisories/GHSA-vmh5-mc38-953g), [GHSA-vxpw-j846-p89q](https://github.com/advisories/GHSA-vxpw-j846-p89q), [GHSA-hm92-r4w5-c3mj](https://github.com/advisories/GHSA-hm92-r4w5-c3mj)), `ws` `7.5.10`/`8.20.1` → `7.5.11`/`8.21.0` ([GHSA-96hv-2xvq-fx4p](https://github.com/advisories/GHSA-96hv-2xvq-fx4p), DoS via tiny fragments).
+
+## [0.10.1] - 2026-06-21
+
+### Added
+
+- `METRICS_USER_ID_SALT` replaces the per-user `id` label with a pseudonymous HMAC-SHA256 value ([#234](https://github.com/rubentalstra/librechat-prom-exporter/pull/234)).
 
 ## [0.10.0] - 2026-05-22
 
@@ -52,6 +92,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 See the [v0.9.0 GitHub Release](https://github.com/rubentalstra/librechat-prom-exporter/releases/tag/v0.9.0) for notes — releases up to and including v0.9.0 lived only in GitHub Releases.
 
-[Unreleased]: https://github.com/rubentalstra/librechat-prom-exporter/compare/v0.10.0...HEAD
+[Unreleased]: https://github.com/rubentalstra/librechat-prom-exporter/compare/v0.10.3...HEAD
+[0.10.3]: https://github.com/rubentalstra/librechat-prom-exporter/compare/v0.10.2...v0.10.3
+[0.10.2]: https://github.com/rubentalstra/librechat-prom-exporter/compare/v0.10.1...v0.10.2
+[0.10.1]: https://github.com/rubentalstra/librechat-prom-exporter/compare/v0.10.0...v0.10.1
 [0.10.0]: https://github.com/rubentalstra/librechat-prom-exporter/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/rubentalstra/librechat-prom-exporter/releases/tag/v0.9.0

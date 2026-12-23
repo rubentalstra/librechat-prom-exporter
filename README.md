@@ -39,7 +39,7 @@ The published image is multi-arch (`linux/amd64` + `linux/arm64`), signed with [
 
 ## GDPR compliance
 
-This project has been developed with privacy in mind. It exposes only aggregated metrics that do not contain personally identifiable information (PII), adhering to the principle of data minimization. Overall GDPR compliance depends on your complete data-processing workflow and deployment configuration; you are responsible for ensuring your implementation meets all applicable regulations. This statement is informational and does not constitute legal advice.
+This project has been developed with privacy in mind. By default it exposes aggregated metrics without per-user labels. Setting `EMIT_PER_USER_METRICS=true` adds per-user series labeled with a user ID or, with `ANONYMIZE_EMAIL_LABEL=false`, an email address. Overall GDPR compliance depends on your complete data-processing workflow and deployment configuration; you are responsible for ensuring your implementation meets all applicable regulations. This statement is informational and does not constitute legal advice.
 
 ## Contributing
 

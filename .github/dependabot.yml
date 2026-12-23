@@ -8,26 +8,35 @@ updates:
       time: "04:00"
       timezone: Europe/Amsterdam
     open-pull-requests-limit: 10
+    # Minor and patch updates arrive as one PR per dependency type. Majors
+    # match no group, so each still gets its own PR.
     groups:
-      types:
-        patterns:
-          - "@types/*"
-      eslint:
-        patterns:
-          - "eslint"
-          - "@eslint/*"
-          - "@typescript-eslint/*"
-          - "eslint-*"
-      testing:
-        patterns:
-          - "vitest"
-          - "@vitest/*"
-          - "nock"
-          - "supertest"
-          - "@types/supertest"
-          - "mongodb-memory-server"
+      production-dependencies:
+        dependency-type: production
+        update-types: [minor, patch]
+      development-dependencies:
+        dependency-type: development
+        update-types: [minor, patch]
+    ignore:
+      # @librechat/data-schemas has a peer dependency on mongoose ^8. Remove
+      # this once it accepts mongoose 9.
+      - dependency-name: mongoose
+        versions: [">=9.0.0"]
+      # typescript-eslint has a peer dependency on typescript <6.1.0. Remove
+      # this (or raise the bound) once it supports newer releases.
+      - dependency-name: typescript
+        versions: [">=6.1.0"]
 
   - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: "04:00"
+      timezone: Europe/Amsterdam
+    open-pull-requests-limit: 5
+
+  - package-ecosystem: docker-compose
     directory: /
     schedule:
       interval: weekly

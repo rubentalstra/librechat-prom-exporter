@@ -7,12 +7,14 @@ coverage
 node_modules
 **/node_modules
 package-lock.json
+pnpm-lock.yaml
 
 # Hand-formatted markdown (don't let prettier mangle table alignment, etc.)
 *.md
 
 # Tooling
 .husky
+.claude
 
 # Docusaurus generated content
 website/.docusaurus

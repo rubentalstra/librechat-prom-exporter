@@ -1,4 +1,4 @@
-import client from "prom-client";
+import client from "@prometheus-io/client";
 
 import { getConfig } from "../config.js";
 import { Agent, Balance, Message, Transaction, User } from "../models/index.js";

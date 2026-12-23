@@ -1,6 +1,6 @@
 ---
 title: Architecture
-description: Why the code is shaped the way it is. Two-tier scrape, eager-kickoff promise pattern, in-JS joins, cardinality gates, ESM gotchas.
+description: Why the code is shaped the way it is. Three scrape loops, eager-kickoff promise pattern, in-JS joins, cardinality gates, ESM gotchas.
 sidebar_position: 3
 ---
 
@@ -10,11 +10,11 @@ This page is required reading before any non-trivial code change. Most code patt
 
 ## Overview
 
-The exporter is a **single-process Express + Mongoose server** (`src/index.ts`) that scrapes a LibreChat MongoDB on two independent timers and exposes the result on `/metrics`. It owns no schemas — all Mongoose models come from `@librechat/data-schemas` via `createModels(mongoose)` in `src/models/index.ts`.
+The exporter is a **single-process Express + Mongoose server** (`src/index.ts`) that scrapes a LibreChat MongoDB on three independent timers and exposes the result on `/metrics`. It owns no schemas — all Mongoose models come from `@librechat/data-schemas` via `createModels(mongoose)` in `src/models/index.ts`.
 
 ```
 src/
-├── index.ts               # Express server, two timers, graceful shutdown
+├── index.ts               # Express server, three timers, graceful shutdown
 ├── config.ts              # zod env schema, fail-fast at boot
 ├── logger.ts              # pino singleton (JSON in prod, pretty in dev)
 ├── models/index.ts        # Re-exports models from @librechat/data-schemas
@@ -22,25 +22,27 @@ src/
 │   └── metricsAuth.ts     # Optional auth: bearer / basic / OAuth2 / IP allowlist
 └── metrics/
     ├── index.ts           # Orchestrates timed scrapes; reentrancy guards
-    ├── basicMetrics.ts    # ~20 countDocuments per collection
-    ├── advancedMetrics.ts # ~60 metrics via $facet aggregations
+    ├── basicMetrics.ts    # one count per collection
+    ├── advancedMetrics.ts # heavy aggregations
+    ├── cardinalityMetrics.ts # Per-user metrics, off by default
     ├── tenantHooks.ts     # Optional schema-level tenant scoping
     ├── indexAssertions.ts # Warns on missing recommended Mongo indexes
-    └── util.ts            # extractEmailDomain helper
+    └── util.ts            # Email-domain and user-label helpers
 ```
 
-## Two-tier scrape
+## Three scrape loops
 
-The exporter runs two independent scrape loops at different cadences:
+The exporter runs three independent scrape loops at different cadences:
 
-- **Basic** (`src/metrics/basicMetrics.ts`) — cheap `countDocuments` per collection, on `REFRESH_INTERVAL` (default 30 s).
+- **Basic** (`src/metrics/basicMetrics.ts`) — one `countBasic` call per collection, on `REFRESH_INTERVAL` (default 30 s).
 - **Advanced** (`src/metrics/advancedMetrics.ts`) — heavy `$facet` aggregations, on `ADVANCED_REFRESH_INTERVAL` (default `REFRESH_INTERVAL × 10`, i.e. 5 min).
+- **Cardinality** (`src/metrics/cardinalityMetrics.ts`) — per-user metrics, on `CARDINALITY_REFRESH_INTERVAL` (default `ADVANCED_REFRESH_INTERVAL`). Issues no queries unless `EMIT_PER_USER_METRICS=true`.
 
-They run on **separate** `setInterval`s so a slow advanced cycle never blocks basic.
+They run on **separate** `setInterval`s so a slow cycle in one tier never delays another.
 
-`src/metrics/index.ts` wraps each with `updateBasicMetricsTimed` / `updateAdvancedMetricsTimed`, which:
+`src/metrics/index.ts` wraps each with `updateBasicMetricsTimed` / `updateAdvancedMetricsTimed` / `updateCardinalityMetricsTimed`, which:
 
-- Hold a per-tier `basicRunning` / `advancedRunning` boolean as a **reentrancy guard** (skips the tick if the previous one is still in flight).
+- Hold a per-tier `basicRunning` / `advancedRunning` / `cardinalityRunning` boolean as a **reentrancy guard** (skips the tick if the previous one is still in flight).
 - Record duration into `librechat_exporter_scrape_duration_seconds{metric_group=...}` and bump `librechat_exporter_scrape_errors_total` on throw.
 - `waitForIdle()` is used by the shutdown handler to drain in-flight scrapes before disconnecting Mongo.
 
@@ -49,16 +51,16 @@ sequenceDiagram
     autonumber
     participant T1 as Basic timer<br/>(every 30s)
     participant T2 as Advanced timer<br/>(every 5min)
-    participant B as basicMetrics<br/>(countDocuments × N)
+    participant B as basicMetrics<br/>(countBasic × N)
     participant A as advancedMetrics<br/>($facet × N)
     participant Reg as Prom registry
     participant P as Prometheus
 
-    Note over T1,T2: Two independent timers, no shared lock
+    Note over T1,T2: Independent timers, no shared lock<br/>(cardinality timer omitted, off by default)
 
     T1->>B: tick
     activate B
-    B->>B: Promise.all(N × countDocuments)
+    B->>B: Promise.all(N × countBasic)
     B->>Reg: gauge.set(...)
     B-->>T1: done (≤1s)
     deactivate B
@@ -76,7 +78,7 @@ sequenceDiagram
         A->>A: Agent / model usage
     end
     A->>A: Await costCombinedAggPromise<br/>(already resolved by now)
-    A->>Reg: gauge.set(...) × ~60
+    A->>Reg: gauge.set(...)
     A-->>T2: done (10-60s)
     deactivate A
 
@@ -88,8 +90,8 @@ sequenceDiagram
 
 Two maps are built early in the advanced scrape and reused across later aggregations:
 
-- `userIdToEmail` — from `User.find({}, { email: 1 })` at `advancedMetrics.ts:694–701`.
-- `convIdToAgentId` — from `Conversation.find({ agent_id: { $exists: true, $ne: null } }, ...)` at `advancedMetrics.ts:709–715`.
+- `userIdToEmail` — from `User.find({}, { email: 1 })`.
+- `convIdToAgentId` — from `Conversation.find({ agent_id: { $exists: true, $ne: null } }, ...)`.
 
 This was a deliberate optimization — re-running `$lookup` against `users` or `conversations` inside every aggregation was the bottleneck. **Prefer this pattern when adding metrics that need user-email or conversation-agent context.** Six existing `$lookup`s were rewritten to use the maps in PR #206; that pattern is now the standard.
 
@@ -115,8 +117,8 @@ The label is **stripped of trailing parentheticals** via regex (e.g. `"User map 
 
 Two env flags exist specifically to control Prometheus series count:
 
-- **`EMIT_PER_USER_METRICS=true`** enables four `id`-labeled gauges (one series per user — unbounded). Default off. The `*_by_email_domain` variants are bounded by company domains and stay on.
-- **`TENANT_ID=<id>`** installs schema-level pre-hooks (`src/metrics/tenantHooks.ts`) that inject `{ $match: { tenantId } }` into every `aggregate`, `find*`, and `count*` for every model. **Caveat:** `estimatedDocumentCount()` is tenant-blind by design (collection metadata, accepts no filter). The exporter avoids it; if you need a count, use `countDocuments({})` so tenant hooks apply.
+- **`EMIT_PER_USER_METRICS=true`** enables five `id`-labeled gauges (one series per user — unbounded). Default off. The `*_by_email_domain` variants are bounded by company domains and stay on.
+- **`TENANT_ID=<id>`** installs schema-level pre-hooks (`src/metrics/tenantHooks.ts`) that inject `{ $match: { tenantId } }` into every `aggregate`, `find*`, `count*`, and `distinct` for every model. They are registered before the models are compiled, because Mongoose ignores hooks added later. **Caveat:** `estimatedDocumentCount()` is tenant-blind by design (collection metadata, accepts no filter). Use `countBasic` for basic collection totals. It explicitly filters by tenant when configured. Only unscoped totals can use the `_id_` hint or opt into estimates via `ESTIMATE_BASIC_COUNTS`.
 
 When you add a new metric that includes a user-level label, decide up front whether it goes behind `EMIT_PER_USER_METRICS` (per-user) or stays default-on (per-domain only). See [Adding a metric → Cardinality budget](./adding-a-metric#cardinality-budget) for the decision rule.
 
@@ -157,7 +159,8 @@ flowchart TD
   BearerStatic -- No --> OauthCheck{OAuth2 / OIDC<br/>configured?}
   OauthCheck -- Yes --> JwtVerify{JWT verify against JWKS<br/>+ aud + iss + scopes}
   JwtVerify -- Pass --> Allow5[next]
-  JwtVerify -- Fail --> Deny401
+  JwtVerify -- Missing scope --> Deny403
+  JwtVerify -- Invalid token --> Deny401
   OauthCheck -- No --> Deny401
 ```
 
@@ -166,7 +169,7 @@ Constant-time comparison is via `crypto.timingSafeEqual` to defeat timing oracle
 ## ESM and NodeNext gotchas
 
 - **`"type": "module"`** in `package.json` + **`"module": "NodeNext"`** in tsconfig.
-- **All relative imports in `.ts` source must end in `.js`** (e.g. `from "./metrics/util.js"`). NodeNext requires the emitted-extension form even in source. Imports without `.js` will compile but fail at runtime.
+- **All relative imports in `.ts` source must end in `.js`** (e.g. `from "./metrics/util.js"`). NodeNext requires the emitted-extension form even in source. Imports without `.js` fail type checking.
 - Top-level `await` is fine. The entrypoint uses fire-and-forget `mongoose.connect().then(...)` rather than awaiting it.
 
 ## Lint rules worth knowing
@@ -180,7 +183,7 @@ Constant-time comparison is via `crypto.timingSafeEqual` to defeat timing oracle
 - `object-curly-spacing: always`
 - `no-multiple-empty-lines: 1`
 - `no-console: error` (use `logger().*` instead)
-- `import/order` (alphabetized groups)
+- `import-x/order` (alphabetized groups)
 
 `@typescript-eslint/no-explicit-any` and `no-unused-expressions` are intentionally **off** for `.ts` files because Mongoose aggregation result shapes don't always have a clean type.
 

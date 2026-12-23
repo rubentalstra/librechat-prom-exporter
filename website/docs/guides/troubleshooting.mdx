@@ -21,10 +21,12 @@ Each missing recommended index is logged once after Mongo connect and exposed as
 Example log line:
 
 ```
-[indexes] missing recommended index on messages: {"createdAt":1} — Create with: db.messages.createIndex({"createdAt":1})
+missing recommended index
+    collection: "messages"
+    createIndex: "db.messages.createIndex({\"createdAt\":1})"
 ```
 
-Run that exact snippet in `mongosh` against your LibreChat DB; restart isn't required, the assertion re-runs on next connect.
+Run that exact snippet in `mongosh` against your LibreChat DB; then restart the exporter to clear the gauge; indexes are only checked at boot.
 
 ## `/health` flapping between 200 and 503
 
@@ -34,9 +36,9 @@ The exporter forces `serverSelectionTimeoutMS=5s` (vs. mongoose's 30 s default) 
 
 Confirm the request hits the exporter directly, not via a proxy that strips `Authorization`. When behind a reverse proxy, also set `TRUST_PROXY` to a value matching your proxy topology so the rate limiter and IP allowlist see the original client IP. See [Auth → Behind a reverse proxy](../reference/auth#behind-a-reverse-proxy).
 
-## CD pipeline blocked on Trivy
+## Trivy findings in code scanning
 
-The CD workflow scans the published image and fails on CRITICAL/HIGH vulnerabilities **with a fix available**. To unblock:
+The CD workflow scans the published image and reports CRITICAL/HIGH vulnerabilities **with a fix available** to GitHub code scanning. Findings don't fail the build. To resolve one:
 
 - Update the affected dependency (Dependabot opens weekly PRs).
 - If the finding is a false-positive, suppress it via `.trivyignore` with a justification comment.
@@ -49,7 +51,7 @@ zod validation rejected one or more env vars. The error message lists exactly wh
 ```
 Environment configuration is invalid:
   - METRICS_BASIC_AUTH_USER: METRICS_BASIC_AUTH_USER and METRICS_BASIC_AUTH_PASSWORD must both be set or both unset
-  - PORT: Expected number, received NaN
+  - PORT: Invalid input: expected number, received NaN
 ```
 
 This is **by design** — fail-fast on misconfiguration is preferable to silent fallback. Fix the env value(s) and restart.

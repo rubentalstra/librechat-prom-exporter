@@ -1,9 +1,9 @@
+import client from "@prometheus-io/client";
 import compression from "compression";
 import express, { NextFunction, Request, RequestHandler, Response } from "express";
 import rateLimit from "express-rate-limit";
 import helmet from "helmet";
 import mongoose from "mongoose";
-import client from "prom-client";
 
 import { getConfig } from "./config.js";
 import { logger } from "./logger.js";
@@ -17,14 +17,12 @@ import {
   waitForIdle,
 } from "./metrics/index.js";
 import { assertIndexes } from "./metrics/indexAssertions.js";
-import { installTenantHooks } from "./metrics/tenantHooks.js";
 import { buildMetricsAuth } from "./middleware/metricsAuth.js";
 
 const cfg = getConfig();
 const log = logger();
 
 if (cfg.TENANT_ID) {
-  installTenantHooks(cfg.TENANT_ID);
   log.info({ tenantId: cfg.TENANT_ID }, "tenant scoping active");
 }
 

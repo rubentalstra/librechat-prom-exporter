@@ -1,6 +1,17 @@
 import { createModels } from "@librechat/data-schemas";
 import mongoose from "mongoose";
 
+import { tenantScopePlugin } from "../metrics/tenantHooks.js";
+
+// Everything below must run before createModels(): Mongoose starts creating
+// collections/indexes and freezes each schema's hooks when a model is compiled.
+
+// The exporter only reads LibreChat's database. By default Mongoose would
+// create every collection and index known to the schemas on connect.
+mongoose.set("autoCreate", false);
+mongoose.set("autoIndex", false);
+mongoose.plugin(tenantScopePlugin);
+
 // Create all models using the data-schemas package
 const models = createModels(mongoose);
 
@@ -18,9 +29,7 @@ export const Message = models.Message;
 export const PluginAuth = models.PluginAuth;
 export const Preset = models.Preset;
 export const PromptGroup = models.PromptGroup;
-// Note: The original Prompt.ts file incorrectly used roleSchema to create a 'Role' model,
-// so we maintain the export name 'Prompt' for backward compatibility in metrics code
-export const Prompt = models.Role;
+export const Prompt = models.Prompt;
 export const Session = models.Session;
 export const SharedLink = models.SharedLink;
 export const Token = models.Token;

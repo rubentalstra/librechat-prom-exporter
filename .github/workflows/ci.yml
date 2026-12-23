@@ -15,7 +15,7 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Install pnpm
-        uses: pnpm/action-setup@v6.0.9
+        uses: pnpm/action-setup@v6.1.1
 
       - name: Setup Node.js
         uses: actions/setup-node@v7
@@ -64,7 +64,7 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Install pnpm
-        uses: pnpm/action-setup@v6.0.9
+        uses: pnpm/action-setup@v6.1.1
 
       - name: Setup Node.js
         uses: actions/setup-node@v7
@@ -75,16 +75,18 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      # Lint findings (exit 1) are gated by build_test and only reported here;
+      # any other exit code means ESLint itself broke, so fail.
       - name: Run ESLint (SARIF)
         run: |
           pnpm exec eslint . \
             --format @microsoft/eslint-formatter-sarif \
-            --output-file eslint_results.sarif || true
+            --output-file eslint_results.sarif || [ $? -eq 1 ]
 
-      - name: Run depcheck
+      - name: Run depcheck (informational)
         run: pnpm dlx depcheck > depcheck_results.txt || true
 
-      - name: Run ts-prune
+      - name: Run ts-prune (informational)
         run: pnpm dlx ts-prune > tsprune_results.txt || true
 
       - name: Upload SARIF to GitHub Code Scanning

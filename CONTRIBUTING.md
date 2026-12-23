@@ -17,17 +17,17 @@ Thanks for considering a contribution! Detailed guides live on the docs site:
 
 The release is mostly automated. Two steps:
 
-1. **Prepare**: Actions tab → **"Prepare release"** workflow → Run workflow → enter the new version (e.g. `0.9.0`). The workflow snapshots the docs site, bumps `package.json`, and opens a PR titled "Release v0.9.0". Review the diff, merge it.
+1. **Prepare**: Actions tab → **"Prepare release"** workflow → Run workflow → enter the new version (e.g. `0.11.0`). The workflow snapshots the docs site, bumps `package.json`, and opens a PR titled "Release v0.11.0". Move the `[Unreleased]` entries in `CHANGELOG.md` into a section for the new version and update the compare links, review the diff, then merge.
 
 2. **Tag**: after the release PR merges, tag the merge commit:
 
    ```bash
    git fetch origin main
-   git tag v0.9.0 origin/main
-   git push origin v0.9.0
+   git tag v0.11.0 origin/main
+   git push origin v0.11.0
    ```
 
-   Or use the GitHub UI: **Releases → Draft a new release → tag `v0.9.0` on `main` → Generate release notes → Publish**.
+   Or use the GitHub UI: **Releases → Draft a new release → tag `v0.11.0` on `main` → Generate release notes → Publish**.
 
 CD takes over from there: multi-arch build, cosign sign, attest build provenance + SBOM, Trivy scan, attach SBOM to the GitHub Release. The docs site auto-deploys when the merge lands.
 
