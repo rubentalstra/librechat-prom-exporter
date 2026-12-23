@@ -1,0 +1,245 @@
+---
+title: Metrics
+description: All metrics exposed on /metrics, grouped by category.
+sidebar_position: 3
+---
+
+# Metrics reference
+
+Every metric exposed at `/metrics`, grouped by category. Type is one of `gauge`, `counter`, or `histogram`. Labels are listed in `{}` after the metric name.
+
+:::tip[How to read this]
+For exact emission code, see the source file named in each section. The [Architecture](../contributing/architecture) page explains the three scrape loops: basic metrics refresh every 30 s by default, advanced and cardinality metrics every 5 min.
+:::
+
+## Basic metrics (30 s refresh)
+
+Source: `src/metrics/basicMetrics.ts`. These counts are exact by default. They are approximate when `ESTIMATE_BASIC_COUNTS=true` and `TENANT_ID` is unset.
+
+| Metric                             | Type  | Description                          |
+| ---------------------------------- | ----- | ------------------------------------ |
+| `librechat_user_count`             | gauge | Total registered users in LibreChat. |
+| `librechat_action_count`           | gauge | Total actions.                       |
+| `librechat_agent_count`            | gauge | Total agents.                        |
+| `librechat_assistant_count`        | gauge | Total assistants.                    |
+| `librechat_balance_count`          | gauge | Total balance entries.               |
+| `librechat_banner_count`           | gauge | Total banners.                       |
+| `librechat_conversation_tag_count` | gauge | Total conversation tags.             |
+| `librechat_conversation_count`     | gauge | Total conversations.                 |
+| `librechat_file_count`             | gauge | Total files.                         |
+| `librechat_key_count`              | gauge | Total API keys stored.               |
+| `librechat_message_count`          | gauge | Total messages.                      |
+| `librechat_plugin_auth_count`      | gauge | Total plugin-auth entries.           |
+| `librechat_preset_count`           | gauge | Total presets.                       |
+| `librechat_prompt_group_count`     | gauge | Total prompt groups.                 |
+| `librechat_prompt_count`           | gauge | Total prompts.                       |
+| `librechat_session_count`          | gauge | Total sessions.                      |
+| `librechat_shared_link_count`      | gauge | Total shared links.                  |
+| `librechat_token_count`            | gauge | Total token records.                 |
+| `librechat_tool_call_count`        | gauge | Total tool calls.                    |
+| `librechat_transaction_count`      | gauge | Total transactions.                  |
+
+## Advanced metrics (5 min refresh)
+
+Source: `src/metrics/advancedMetrics.ts`. "Active" means the user has at least one message created in the window.
+
+### Users
+
+| Metric                                             | Type  | Labels         | Notes                                                       |
+| -------------------------------------------------- | ----- | -------------- | ----------------------------------------------------------- |
+| `librechat_active_users`                           | gauge | —              | Users active in the last 5 minutes.                         |
+| `librechat_active_users_by_email_domain`           | gauge | `email_domain` | Users active in the last 5 minutes, by email domain.        |
+| `librechat_unique_users_count`                     | gauge | —              | Distinct users across all messages.                         |
+| `librechat_unique_users_count_1d`                  | gauge | —              | Users active in the last day.                               |
+| `librechat_unique_users_count_7d`                  | gauge | —              | Users active in the last 7 days.                            |
+| `librechat_unique_users_count_30d`                 | gauge | —              | Users active in the last 30 days.                           |
+| `librechat_unique_users_count_1d_by_email_domain`  | gauge | `email_domain` | Users active in the last day, by email domain.              |
+| `librechat_unique_users_count_7d_by_email_domain`  | gauge | `email_domain` | Users active in the last 7 days, by email domain.           |
+| `librechat_unique_users_count_30d_by_email_domain` | gauge | `email_domain` | Users active in the last 30 days, by email domain.          |
+| `librechat_user_count_by_email_domain`             | gauge | `email_domain` | Registered users by email domain.                           |
+| `librechat_user_percent_by_email_domain_30d`       | gauge | `email_domain` | Share of users active in the last 30 days, by email domain. |
+| `librechat_user_count_by_role`                     | gauge | `role`         | Users by role.                                              |
+| `librechat_user_email_verified_percent`            | gauge | —              | Percentage of users with a verified email.                  |
+| `librechat_user_provider_count`                    | gauge | `provider`     | Users by auth provider.                                     |
+| `librechat_new_users_30d`                          | gauge | —              | Users created in the last 30 days.                          |
+
+### Messages and tokens
+
+| Metric                                     | Type  | Labels  | Notes                                                              |
+| ------------------------------------------ | ----- | ------- | ------------------------------------------------------------------ |
+| `librechat_messages_total_24h`             | gauge | —       | Messages created in the last 24 hours.                             |
+| `librechat_messages_total_7d`              | gauge | —       | Messages created in the last 7 days.                               |
+| `librechat_messages_total_30d`             | gauge | —       | Messages created in the last 30 days.                              |
+| `librechat_message_token_sum`              | gauge | —       | Sum of `tokenCount` across all messages.                           |
+| `librechat_message_token_avg`              | gauge | —       | Average `tokenCount` per message.                                  |
+| `librechat_error_message_count`            | gauge | —       | Messages with `error: true`.                                       |
+| `librechat_message_error_rate_30d`         | gauge | —       | Percentage of messages with `error: true`, last 30 days.           |
+| `librechat_message_error_rate_by_model`    | gauge | `model` | Percentage of messages with `error: true` per model, last 30 days. |
+| `librechat_message_with_attachments_count` | gauge | —       | Messages with attachments.                                         |
+| `librechat_message_plugin_usage_percent`   | gauge | —       | Percentage of messages that use a plugin.                          |
+
+### Feedback
+
+| Metric                                                | Type  | Labels                   | Notes                                                                        |
+| ----------------------------------------------------- | ----- | ------------------------ | ---------------------------------------------------------------------------- |
+| `librechat_message_feedback_thumbs_up_count`          | gauge | `tag`, `model`           | Thumbs-up feedback by tag and model.                                         |
+| `librechat_message_feedback_thumbs_down_count`        | gauge | `tag`, `model`           | Thumbs-down feedback by tag and model.                                       |
+| `librechat_message_feedback_thumbs_up_total`          | gauge | —                        | Total thumbs-up feedback.                                                    |
+| `librechat_message_feedback_thumbs_down_total`        | gauge | —                        | Total thumbs-down feedback.                                                  |
+| `librechat_feedback_count_by_tag`                     | gauge | `tag`, `rating`          | Feedback by tag and rating.                                                  |
+| `librechat_feedback_count_by_domain_30d`              | gauge | `email_domain`, `rating` | Feedback by email domain and rating, last 30 days.                           |
+| `librechat_feedback_engagement_rate_30d`              | gauge | —                        | Percentage of assistant messages with feedback, last 30 days.                |
+| `librechat_feedback_thumbs_up_percent_by_model_30d`   | gauge | `model`                  | Percentage of the model's messages rated thumbs up, last 30 days.            |
+| `librechat_feedback_thumbs_down_percent_by_model_30d` | gauge | `model`                  | Percentage of the model's messages rated thumbs down, last 30 days.          |
+| `librechat_feedback_thumbs_up_percent_by_agent_30d`   | gauge | `agent`                  | Percentage of the agent's messages rated thumbs up, last 30 days.            |
+| `librechat_feedback_thumbs_down_percent_by_agent_30d` | gauge | `agent`                  | Percentage of the agent's messages rated thumbs down, last 30 days.          |
+| `librechat_net_satisfaction_by_model_30d`             | gauge | `model`                  | (thumbs up - thumbs down) / all of the model's messages × 100, last 30 days. |
+| `librechat_net_satisfaction_by_agent_30d`             | gauge | `agent`                  | (thumbs up - thumbs down) / all of the agent's messages × 100, last 30 days. |
+
+### Conversations
+
+| Metric                                        | Type  | Labels | Notes                                                                                                               |
+| --------------------------------------------- | ----- | ------ | ------------------------------------------------------------------------------------------------------------------- |
+| `librechat_new_conversations_24h`             | gauge | —      | Conversations created in the last 24 hours.                                                                         |
+| `librechat_new_conversations_7d`              | gauge | —      | Conversations created in the last 7 days.                                                                           |
+| `librechat_new_conversations_30d`             | gauge | —      | Conversations created in the last 30 days.                                                                          |
+| `librechat_conversation_length_p50`           | gauge | —      | Median messages per conversation. Requires MongoDB 7.0+ ([troubleshooting](../guides/troubleshooting)).             |
+| `librechat_conversation_length_p90`           | gauge | —      | 90th percentile of messages per conversation. Requires MongoDB 7.0+ ([troubleshooting](../guides/troubleshooting)). |
+| `librechat_conversation_length_p95`           | gauge | —      | 95th percentile of messages per conversation. Requires MongoDB 7.0+ ([troubleshooting](../guides/troubleshooting)). |
+| `librechat_conversation_duration_seconds_avg` | gauge | —      | Average seconds between first and last message.                                                                     |
+| `librechat_conversation_message_avg`          | gauge | —      | Average messages per conversation.                                                                                  |
+| `librechat_conversation_unfinished_count`     | gauge | —      | Messages (not conversations) marked `unfinished`.                                                                   |
+| `librechat_conversation_tag_usage_count`      | gauge | `tag`  | Usage count per conversation tag.                                                                                   |
+| `librechat_shared_link_count_24h`             | gauge | —      | Shared links created in the last 24 hours.                                                                          |
+
+### Transactions, tokens and cost
+
+Costs are in USD. Cost metrics skip transactions without a known model.
+
+| Metric                                                   | Type  | Labels                               | Notes                                                                                                       |
+| -------------------------------------------------------- | ----- | ------------------------------------ | ----------------------------------------------------------------------------------------------------------- |
+| `librechat_transaction_token_sum`                        | gauge | —                                    | Tokens (absolute `rawAmount`) across all transactions.                                                      |
+| `librechat_transaction_token_avg`                        | gauge | —                                    | Average tokens per transaction.                                                                             |
+| `librechat_transaction_token_sum_by_model_email_domain`  | gauge | `model`, `tokenType`, `email_domain` | Tokens by model, token type and email domain.                                                               |
+| `librechat_transaction_token_avg_per_message_by_model`   | gauge | `model`                              | Average tokens per model. Computed per conversation that used the model, not per message, despite the name. |
+| `librechat_transaction_prompt_completion_ratio_by_model` | gauge | `model`                              | Completion tokens divided by prompt tokens.                                                                 |
+| `librechat_transaction_cost_total_usd`                   | gauge | —                                    | All-time cost.                                                                                              |
+| `librechat_transaction_cost_24h`                         | gauge | —                                    | Cost over the last 24 hours.                                                                                |
+| `librechat_transaction_cost_7d`                          | gauge | —                                    | Cost over the last 7 days.                                                                                  |
+| `librechat_transaction_cost_30d`                         | gauge | —                                    | Cost over the last 30 days.                                                                                 |
+| `librechat_transaction_cost_sum`                         | gauge | `tokenType`                          | Cost by token type.                                                                                         |
+| `librechat_transaction_cost_avg`                         | gauge | `tokenType`                          | Average cost per transaction by token type.                                                                 |
+| `librechat_transaction_cost_per_model`                   | gauge | `model`                              | Cost by model.                                                                                              |
+| `librechat_transaction_cost_per_user`                    | gauge | —                                    | All-time cost divided by registered users. An average, not a per-user series.                               |
+| `librechat_transaction_cost_by_email_domain`             | gauge | `email_domain`                       | Cost by email domain.                                                                                       |
+| `librechat_transaction_cost_by_agent`                    | gauge | `agent`                              | Cost of conversations that use the agent.                                                                   |
+| `librechat_cost_per_conversation_avg`                    | gauge | —                                    | All-time cost divided by number of conversations.                                                           |
+| `librechat_balance_credits_by_email_domain`              | gauge | `email_domain`                       | Current balance in raw `tokenCredits` (1,000,000 = 1 USD).                                                  |
+
+### Agents, assistants, models and tools
+
+| Metric                                          | Type  | Labels                  | Notes                                                        |
+| ----------------------------------------------- | ----- | ----------------------- | ------------------------------------------------------------ |
+| `librechat_agent_usage_count`                   | gauge | `agent`                 | Messages per agent.                                          |
+| `librechat_agent_usage_by_email_domain_count`   | gauge | `agent`, `email_domain` | Messages per agent and email domain.                         |
+| `librechat_agent_unique_users_count`            | gauge | `agent`                 | Distinct users per agent, all time.                          |
+| `librechat_agent_unique_users_30d`              | gauge | `agent`                 | Distinct users per agent, last 30 days.                      |
+| `librechat_agent_last_used_age_seconds`         | gauge | `agent`                 | Seconds since the agent was last used.                       |
+| `librechat_agent_avg_messages_per_use`          | gauge | `agent`                 | Average messages from the agent per conversation.            |
+| `librechat_agent_creation_count_by_user_domain` | gauge | `email_domain`          | Agents by the author's email domain.                         |
+| `librechat_assistant_usage_count`               | gauge | `assistant`             | Messages per assistant.                                      |
+| `librechat_model_usage_count`                   | gauge | `model`                 | Messages per model.                                          |
+| `librechat_deployed_model_names_count`          | gauge | —                       | Distinct model names found in messages.                      |
+| `librechat_action_count_by_type`                | gauge | `type`                  | Actions by type.                                             |
+| `librechat_tool_call_count_by_tool`             | gauge | `toolId`                | Tool calls by tool.                                          |
+| `librechat_tool_call_avg_latency_seconds`       | gauge | `toolId`                | Average time between a tool call's creation and last update. |
+
+### MCP (Model Context Protocol)
+
+| Metric                                             | Type  | Labels                   | Notes                                                      |
+| -------------------------------------------------- | ----- | ------------------------ | ---------------------------------------------------------- |
+| `librechat_mcp_tool_call_count_30d`                | gauge | —                        | MCP tool calls, last 30 days.                              |
+| `librechat_mcp_tool_call_count_by_tool_30d`        | gauge | `toolId`                 | MCP tool calls by tool, last 30 days.                      |
+| `librechat_mcp_tool_call_count_by_user_domain_30d` | gauge | `toolId`, `email_domain` | MCP tool calls by tool and email domain, last 30 days.     |
+| `librechat_mcp_unique_users_30d`                   | gauge | —                        | Distinct MCP tool users, last 30 days.                     |
+| `librechat_mcp_unique_users_by_tool_30d`           | gauge | `toolId`                 | Distinct users per MCP tool, last 30 days.                 |
+| `librechat_mcp_utilization_percent_30d`            | gauge | —                        | Percentage of tool calls that are MCP calls, last 30 days. |
+
+### Web search
+
+Counts LibreChat `web_search` tool invocations recorded in message content parts (the Search badge / agent tool). Excludes provider-native server-side search (Anthropic/OpenAI `web_search` addParams), which is opaque to the database.
+
+| Metric                                  | Type  | Labels | Notes                                |
+| --------------------------------------- | ----- | ------ | ------------------------------------ |
+| `librechat_web_search_call_count`       | gauge | —      | Web search tool calls (all time).    |
+| `librechat_web_search_unique_users`     | gauge | —      | Distinct users (all time).           |
+| `librechat_web_search_call_count_30d`   | gauge | —      | Web search tool calls, last 30 days. |
+| `librechat_web_search_unique_users_30d` | gauge | —      | Distinct users, last 30 days.        |
+
+### Files
+
+| Metric                                | Type  | Labels         | Notes                                                                                               |
+| ------------------------------------- | ----- | -------------- | --------------------------------------------------------------------------------------------------- |
+| `librechat_file_count_by_type`        | gauge | `type`         | Files by MIME type.                                                                                 |
+| `librechat_file_total_bytes`          | gauge | —              | Total size of all files.                                                                            |
+| `librechat_file_avg_bytes`            | gauge | —              | Average file size.                                                                                  |
+| `librechat_file_size_p50_bytes`       | gauge | —              | Median file size. Requires MongoDB 7.0+ ([troubleshooting](../guides/troubleshooting)).             |
+| `librechat_file_size_p95_bytes`       | gauge | —              | 95th percentile of file size. Requires MongoDB 7.0+ ([troubleshooting](../guides/troubleshooting)). |
+| `librechat_file_bytes_by_user_domain` | gauge | `email_domain` | Total file size by email domain.                                                                    |
+| `librechat_file_upload_count_24h`     | gauge | —              | Files uploaded in the last 24 hours.                                                                |
+| `librechat_file_upload_count_7d`      | gauge | —              | Files uploaded in the last 7 days.                                                                  |
+
+### Sessions, prompts and banners
+
+| Metric                                     | Type  | Labels     | Notes                                                             |
+| ------------------------------------------ | ----- | ---------- | ----------------------------------------------------------------- |
+| `librechat_session_avg_duration`           | gauge | —          | Average session lifetime in seconds, from creation to expiration. |
+| `librechat_session_active_count`           | gauge | —          | Sessions that have not expired.                                   |
+| `librechat_session_expired_count_24h`      | gauge | —          | Sessions that expired in the last 24 hours.                       |
+| `librechat_prompt_group_count_by_category` | gauge | `category` | Prompt groups by category.                                        |
+| `librechat_prompt_group_generations_avg`   | gauge | —          | Average generations per prompt group.                             |
+| `librechat_prompt_count_by_type`           | gauge | `type`     | Prompts by type.                                                  |
+| `librechat_active_banner_count`            | gauge | —          | Banners currently displayed.                                      |
+
+### Adoption and engagement
+
+| Metric                                 | Type  | Labels    | Notes                                                                                                                                    |
+| -------------------------------------- | ----- | --------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `librechat_adoption_rate_7d`           | gauge | —         | Percentage of registered users active in the last 7 days.                                                                                |
+| `librechat_adoption_rate_30d`          | gauge | —         | Percentage of registered users active in the last 30 days.                                                                               |
+| `librechat_periodicity_daily`          | gauge | —         | Percentage of registered users active in the last 24 hours.                                                                              |
+| `librechat_periodicity_weekly`         | gauge | —         | Percentage of registered users active on 3 or more of the last 7 days.                                                                   |
+| `librechat_periodicity_monthly`        | gauge | —         | Percentage of registered users active on 5 or more of the last 30 days.                                                                  |
+| `librechat_user_retention_d7_percent`  | gauge | —         | Users active in the last 7 days divided by users registered at least 7 days ago. New users count in the numerator, so it can exceed 100. |
+| `librechat_user_retention_d30_percent` | gauge | —         | The same calculation over 30 days.                                                                                                       |
+| `librechat_avg_messages_per_user_30d`  | gauge | —         | Average messages per active user, last 30 days.                                                                                          |
+| `librechat_messages_by_hour_of_day`    | gauge | `hour`    | Messages by hour of day (UTC, `0` to `23`), last 30 days.                                                                                |
+| `librechat_messages_by_weekday`        | gauge | `weekday` | Messages by weekday (`1` = Sunday to `7` = Saturday), last 30 days.                                                                      |
+| `librechat_power_users_count_30d`      | gauge | `tier`    | Users by messages in the last 30 days: `light` (1–9), `medium` (10–49), `heavy` (50+).                                                   |
+
+## Cardinality metrics (5 min refresh, off by default)
+
+Source: `src/metrics/cardinalityMetrics.ts`. Emitted only when `EMIT_PER_USER_METRICS=true`. The `id` label is the user's MongoDB `_id` by default, the email address when `ANONYMIZE_EMAIL_LABEL=false`, or a pseudonymous hash when `METRICS_USER_ID_SALT` is set. See [Cardinality](./environment-variables#cardinality).
+
+| Metric                                          | Type  | Labels                     | Notes                                                                                 |
+| ----------------------------------------------- | ----- | -------------------------- | ------------------------------------------------------------------------------------- |
+| `librechat_transaction_cost_by_user`            | gauge | `id`                       | Cost in USD per user.                                                                 |
+| `librechat_transaction_token_sum_by_user`       | gauge | `id`                       | Tokens per user. Prefer this over `_by_model_user` for per-user totals.               |
+| `librechat_transaction_token_sum_by_model_user` | gauge | `model`, `tokenType`, `id` | Tokens per model, token type and user.                                                |
+| `librechat_agent_usage_by_user_count`           | gauge | `agent`, `id`              | Messages per agent and user.                                                          |
+| `librechat_balance_credits_by_user`             | gauge | `id`                       | Current balance in raw `tokenCredits`. Users without a balance record emit no series. |
+
+## Exporter-self metrics
+
+These describe the exporter itself, not LibreChat. Always emitted.
+
+| Metric                                                | Type      | Labels              | Notes                                                                                                               |
+| ----------------------------------------------------- | --------- | ------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `librechat_exporter_mongo_connected`                  | gauge     | —                   | `1` when mongoose `readyState === 1`, else `0`.                                                                     |
+| `librechat_exporter_scrape_duration_seconds`          | gauge     | `metric_group`      | Duration of last successful scrape per tier (`basic`, `advanced`, `cardinality`).                                   |
+| `librechat_exporter_scrape_errors_total`              | counter   | `metric_group`      | Cumulative scrape errors per tier.                                                                                  |
+| `librechat_exporter_last_successful_scrape_timestamp` | gauge     | `metric_group`      | Unix timestamp of last success per tier.                                                                            |
+| `librechat_exporter_section_duration_seconds`         | histogram | `section`           | Section timings inside the advanced scrape. Trailing parentheticals are stripped to keep cardinality bounded.       |
+| `librechat_exporter_missing_indexes`                  | gauge     | `collection`, `key` | `1` when a recommended index is absent on a collection. Checked once at boot from `src/metrics/indexAssertions.ts`. |
+
+Plus the [default metrics from `@prometheus-io/client`](https://github.com/prometheus/client_js#default-metrics) (`process_*`, `nodejs_*`).

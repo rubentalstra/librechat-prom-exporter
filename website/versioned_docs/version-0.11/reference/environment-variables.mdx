@@ -1,0 +1,103 @@
+---
+title: Environment variables
+description: Every environment variable the exporter reads, what it does, and its default.
+sidebar_position: 1
+---
+
+# Environment variables
+
+All settings are read from environment variables at boot. The exporter uses [zod](https://github.com/colinhacks/zod) to validate them and fails fast with a clear error if anything is invalid. Provide them via a `.env` file (loaded by `dotenv`) or your container runtime.
+
+Defaults below are the application's own. The Docker image sets `PORT=9087` and `NODE_ENV=production`, and `.env.example` sets `PORT=9087`.
+
+## Core
+
+| Variable                       | Default                               | Description                                                                                                                                                                  |
+| ------------------------------ | ------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `MONGO_URI`                    | `mongodb://localhost:27017/librechat` | Connection string for your LibreChat MongoDB database. See [Connection string](#connection-string).                                                                          |
+| `PORT`                         | `3000`                                | Port for `/health` and, unless `METRICS_PORT` is set, `/metrics`.                                                                                                            |
+| `NODE_ENV`                     | `development`                         | `development`, `production` or `test`. `production` logs JSON; other values pretty-print using the `pino-pretty` dev dependency.                                             |
+| `LOG_LEVEL`                    | `info`                                | `trace`, `debug`, `info`, `warn`, `error` or `fatal`.                                                                                                                        |
+| `MONGO_POOL_SIZE`              | `50`                                  | `maxPoolSize` passed to `mongoose.connect`.                                                                                                                                  |
+| `REFRESH_INTERVAL`             | `30000`                               | Interval in ms for the **basic** scrape.                                                                                                                                     |
+| `ESTIMATE_BASIC_COUNTS`        | `false`                               | Use MongoDB metadata for approximate basic collection totals. Ignored when `TENANT_ID` is set.                                                                               |
+| `ADVANCED_REFRESH_INTERVAL`    | `REFRESH_INTERVAL × 10`               | Interval in ms for the **advanced** scrape (heavy aggregations on a separate timer).                                                                                         |
+| `CARDINALITY_REFRESH_INTERVAL` | `ADVANCED_REFRESH_INTERVAL`           | Interval in ms for the **cardinality** scrape (per-user `id`-labeled metrics). Issues no MongoDB queries when `EMIT_PER_USER_METRICS=false`.                                 |
+| `LOG_TIMINGS`                  | `false`                               | Log scrape timings. Per-section timings are logged at debug level, so they also need `LOG_LEVEL=debug`. `librechat_exporter_section_duration_seconds` is exposed regardless. |
+
+### Connection string
+
+Prefer `mongodb://` with explicit hosts. `mongodb+srv://` works, but the 6.x MongoDB driver used by Mongoose 8 is affected by [GHSA-qmhq-mh7j-xr7c](https://github.com/advisories/GHSA-qmhq-mh7j-xr7c), which has no fix in that release line. Exploiting it requires an attacker who controls the DNS responses the exporter receives. Explicit hosts avoid the SRV lookup altogether.
+
+## Cardinality and tenancy
+
+| Variable                | Default   | Description                                                                                                                                                                                                                                                                           |
+| ----------------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `EMIT_PER_USER_METRICS` | `false`   | When `true`, emits five high-cardinality `id`-labeled metrics — one Prometheus series per user. **Off by default** to protect large deployments. See [Cardinality](#cardinality) below.                                                                                               |
+| `ANONYMIZE_EMAIL_LABEL` | `true`    | Controls the value of the `id` label on the five cardinality metrics. When `true` (default), the value is the user's Mongo `_id` (24-char ObjectId). When `false`, it's the real email address. The label name stays `id` either way so dashboards don't need to change.              |
+| `METRICS_USER_ID_SALT`  | _(unset)_ | Optional secret salt. When set, the `id` label becomes a **pseudonymous 16-char HMAC-SHA256** hex value instead of the raw MongoDB id or email. This prevents anyone with `/metrics` access from cross-referencing users against the database, even if `ANONYMIZE_EMAIL_LABEL=false`. |
+| `TENANT_ID`             | _(unset)_ | When set, installs mongoose schema hooks that scope every aggregate / find / count / distinct query to the named tenant. Leave unset on single-tenant LibreChat installs (the default).                                                                                               |
+
+## HTTP server hardening
+
+| Variable                | Default    | Description                                                                                                                                                                                                                              |
+| ----------------------- | ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `METRICS_PORT`          | _(unset)_  | Optional second port for `/metrics` only. If set and different from `PORT`, `/metrics` binds there and `/health` stays on `PORT`. Useful for k8s sidecar / internal-only metrics scraping.                                               |
+| `TRUST_PROXY`           | `loopback` | Value passed to `app.set('trust proxy', ...)`. Set when running behind a reverse proxy so `req.ip` (and the IP allowlist) see real clients. Accepts a comma-separated list of IPs or CIDRs, or `loopback` / `linklocal` / `uniquelocal`. |
+| `RATE_LIMIT_WINDOW_MS`  | `60000`    | Per-IP rate-limit window in ms.                                                                                                                                                                                                          |
+| `RATE_LIMIT_MAX`        | `120`      | Max requests per IP to `/metrics` per window.                                                                                                                                                                                            |
+| `HEALTH_RATE_LIMIT_MAX` | `600`      | Max requests per IP to `/health` per window.                                                                                                                                                                                             |
+
+## Auth (all optional)
+
+See the [Auth reference](./auth) for the full guide. Summary:
+
+| Variable                         | Default       | Description                                                                                                                                            |
+| -------------------------------- | ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `METRICS_BEARER_TOKEN`           | _(unset)_     | Static bearer token. If set, `/metrics` requires `Authorization: Bearer <token>`.                                                                      |
+| `METRICS_BASIC_AUTH_USER`        | _(unset)_     | HTTP Basic username. Must be set together with `METRICS_BASIC_AUTH_PASSWORD`.                                                                          |
+| `METRICS_BASIC_AUTH_PASSWORD`    | _(unset)_     | HTTP Basic password.                                                                                                                                   |
+| `METRICS_OAUTH2_ISSUER`          | _(unset)_     | OIDC issuer URL. Exporter discovers JWKS from `${issuer}/.well-known/openid-configuration` at boot. Mutually exclusive with `METRICS_OAUTH2_JWKS_URI`. |
+| `METRICS_OAUTH2_JWKS_URI`        | _(unset)_     | Direct JWKS endpoint URL. Use when the IdP does not expose OIDC discovery.                                                                             |
+| `METRICS_OAUTH2_AUDIENCE`        | _(unset)_     | Required if any `METRICS_OAUTH2_*` is set. The `aud` claim the exporter accepts.                                                                       |
+| `METRICS_OAUTH2_REQUIRED_SCOPES` | _(unset)_     | Space-separated scopes. Token must carry every listed scope in `scope` or `scp`.                                                                       |
+| `METRICS_OAUTH2_ALGORITHMS`      | `RS256,ES256` | Comma-separated allowed JWT signing algorithms.                                                                                                        |
+| `METRICS_ALLOWED_IPS`            | _(unset)_     | Comma-separated CIDRs (IPv4 / IPv6). Requests outside the list are rejected with 403. Combine with a token method (both must pass) or use standalone.  |
+| `METRICS_AUTH_LOG_REJECTS`       | `true`        | Log auth rejections (rate-limited to ~1/sec). Set to `false` to silence.                                                                               |
+
+## Example `.env`
+
+```bash
+MONGO_URI=mongodb://my-mongo-host:27017/librechat
+PORT=9087
+ADVANCED_REFRESH_INTERVAL=300000
+EMIT_PER_USER_METRICS=false
+```
+
+## Cardinality
+
+:::warning[Why this matters]
+Prometheus charges (and slows down) per **unique label combination**, not per metric. Adding a per-user label creates one time series per value — easily tens of thousands on a busy LibreChat install.
+:::
+
+Five metrics carry an `id` label and emit one Prometheus series per user. On large deployments this grows unbounded, so they are gated behind `EMIT_PER_USER_METRICS=true`:
+
+- `librechat_transaction_cost_by_user{id}`
+- `librechat_transaction_token_sum_by_user{id}`
+- `librechat_transaction_token_sum_by_model_user{model,tokenType,id}`
+- `librechat_agent_usage_by_user_count{agent,id}`
+- `librechat_balance_credits_by_user{id}`
+
+By default (`ANONYMIZE_EMAIL_LABEL=true`) the `id` label carries the user's Mongo `_id`. Set `ANONYMIZE_EMAIL_LABEL=false` if you want the real email address as the label value instead. These metrics live on their own scrape loop (`CARDINALITY_REFRESH_INTERVAL`) so you can refresh them less often than the rest of the advanced tier — for example only twice a day.
+
+The corresponding `*_by_email_domain` variants are bounded by company-domain count and remain enabled by default.
+
+### Pseudonymizing user labels
+
+When `METRICS_USER_ID_SALT` is set, each `id` label is replaced with a deterministic, 16-character HMAC-SHA256 hex value:
+
+- The same LibreChat user always maps to the same `id` across scrapes, so Grafana graphs remain continuous.
+- Without the salt, the label cannot be reversed back to the original user id or email — even with full database access.
+- Use a long, random string for the salt (e.g., `openssl rand -hex 32`).
+
+See the [Adding a metric](../contributing/adding-a-metric) playbook for the cardinality budget rules new metrics should follow.
