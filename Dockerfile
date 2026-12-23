@@ -1,11 +1,11 @@
-# syntax=docker/dockerfile:1.29.0
+# syntax=docker/dockerfile:1
 
 # Stage 1: Build TypeScript
-FROM node:26.15.1-alpine AS builder
+FROM node:26-alpine AS builder
 
 ENV PNPM_HOME="/pnpm"
 ENV PATH="$PNPM_HOME/bin:$PATH"
-# Node 26 doesn't bundle Corepack.
+# Node dropped the bundled Corepack in v25, so install it explicitly.
 RUN npm install -g corepack@0.37.0 && corepack enable
 
 WORKDIR /app
@@ -29,7 +29,7 @@ RUN pnpm run build
 # Stage 2: Install production dependencies only
 # Uses the same uid as the runtime base (chainguard uid 65532) so the
 # files copied across already have correct ownership at runtime.
-FROM node:26.15.1-alpine AS deps
+FROM node:26-alpine AS deps
 
 ENV PNPM_HOME="/pnpm"
 ENV PATH="$PNPM_HOME/bin:$PATH"
@@ -43,6 +43,8 @@ COPY website/package.json ./website/
 RUN --mount=type=cache,id=pnpm,target=/pnpm/store \
     pnpm install --prod --frozen-lockfile --filter "librechat-prom-exporter..." --ignore-scripts
 
+# Slim down node_modules. Kept apart from the install above because the
+# `|| true` guards here would otherwise mask a failed `pnpm install`.
 RUN rm -rf /tmp/* /var/cache/apk/* && \
     find /app/node_modules -name "test" -type d -prune -exec rm -rf {} + 2>/dev/null || true && \
     find /app/node_modules -name "tests" -type d -prune -exec rm -rf {} + 2>/dev/null || true && \
@@ -55,14 +57,21 @@ RUN rm -rf /tmp/* /var/cache/apk/* && \
 # Stage 3: Chainguard hardened minimal Node runtime
 # Why Chainguard: their public images are rebuilt daily from source against
 # the latest upstream CVE fixes, so we don't sit on a distroless base whose
-# rebuild cadence trails Debian security patches by days/weeks. Keep this
-# digest in sync with .nvmrc; it pins the runtime to Node 26.15.1.
+# rebuild cadence trails Debian security patches by days/weeks.
+#
+# Why a digest and not a bare :latest: CD only builds on pushes to main, so
+# a floating tag would not pick up the daily rebuilds by itself. With the
+# digest pinned, Dependabot opens a weekly bump PR, CI builds it, and merging
+# it triggers CD, which publishes an image on the patched base. It also keeps
+# builds reproducible and makes a Node major change on :latest reviewable:
+# check that the new digest still ships a Node version allowed by
+# package.json "engines" before merging.
 #
 # Image conventions:
 #   - default user: 65532 (nonroot)
 #   - entrypoint:   /usr/bin/node
 #   - no shell; HEALTHCHECK must use array-form invoking node directly
-FROM cgr.dev/chainguard/node:latest@sha256:7cd060aa046702da869311ee1e03489472f985498a810ccd2bd5d926215ce21c AS runtime
+FROM cgr.dev/chainguard/node:latest@sha256:002595199e4edacc1e5d4a8d5cdd926308e54194714b2675bd5ca542de6441fe AS runtime
 
 # OCI image metadata. The CD pipeline overrides these via
 # docker/metadata-action so the registry sees commit-pinned values; the

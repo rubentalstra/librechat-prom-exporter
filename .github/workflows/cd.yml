@@ -8,7 +8,7 @@ permissions:
   contents: write # softprops/action-gh-release attaches SBOM to GitHub Releases on tag push
   packages: write
   id-token: write # cosign keyless signing via Sigstore + GitHub attestations
-  attestations: write # actions/attest-build-provenance + actions/attest-sbom
+  attestations: write # actions/attest (build provenance + SBOM)
   security-events: write # upload-sarif posts to Code Scanning
 
 jobs:
@@ -93,8 +93,9 @@ jobs:
       # surfaced at https://github.com/<repo>/attestations) WITHOUT
       # publishing it as an OCI manifest into GHCR — so it doesn't
       # bloat the Packages page like buildx's `provenance: true` did.
+      # With no sbom-path or predicate, actions/attest generates provenance.
       - name: Generate SLSA build provenance attestation
-        uses: actions/attest-build-provenance@v4
+        uses: actions/attest@v4
         with:
           subject-name: ghcr.io/${{ github.repository }}
           subject-digest: ${{ steps.push.outputs.digest }}
@@ -106,7 +107,7 @@ jobs:
       #                 --certificate-oidc-issuer='https://token.actions.githubusercontent.com' \
       #                 ghcr.io/<repo>:latest
       - name: Install cosign
-        uses: sigstore/cosign-installer@v4.1.2
+        uses: sigstore/cosign-installer@v4.1.4
 
       - name: Sign image
         env:
@@ -121,9 +122,8 @@ jobs:
 
       # Scan the pushed image. Report-only: findings flow to GitHub's
       # Code Scanning UI but never block the deploy, because base-image
-      # CVEs are out of our control and rebuild cadence varies. App-layer
-      # CRITICALs are gated by `pnpm audit` during the build (pnpm install fails
-      # the build if it finds them) and the weekly Security Audit job.
+      # CVEs are out of our control and rebuild cadence varies. Vulnerable
+      # npm dependencies fail the weekly Security Audit workflow instead.
       - name: Trivy scan
         uses: aquasecurity/trivy-action@v0.36.0
         with:

@@ -1,5 +1,5 @@
 # Dependency directories
-node_modules/
+**/node_modules
 npm-debug.log*
 
 # Build output
@@ -48,8 +48,13 @@ Thumbs.db
 .git/
 .gitignore
 
+# Docs site: the build only needs its manifest, to match the pnpm workspace
+website/*
+!website/package.json
+
 # Documentation
 README.md
+CHANGELOG.md
 CODE_OF_CONDUCT.md
 CONTRIBUTING.md
 SECURITY.md
@@ -86,5 +91,5 @@ vitest.config.ts
 # Prometheus config (for development/example)
 prometheus.yml
 
-# JSON dashboard (for development/example)
-librechat-exporter-dashboard.json
+# Grafana dashboards (imported by users, not used at runtime)
+librechat-*-dashboard.json

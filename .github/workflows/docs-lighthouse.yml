@@ -1,6 +1,6 @@
 name: Lighthouse on docs
 
-# PR-only audit. Thresholds + URL list live in website/lighthouserc.json.
+# PR-only audit. Thresholds + URL list live in website/lighthouserc.cjs.
 
 on:
   pull_request:
@@ -38,7 +38,7 @@ jobs:
         run: pnpm --filter ./website build
 
       - name: Run Lighthouse
-        uses: treosh/lighthouse-ci-action@v12
+        uses: treosh/lighthouse-ci-action@v13
         with:
           configPath: "./website/lighthouserc.cjs"
           uploadArtifacts: true
