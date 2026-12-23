@@ -21,7 +21,7 @@ Built with Express, Mongoose, and the official Prometheus client for Node.js (`@
 
 ## Prerequisites
 
-1. **Node.js** 24 LTS, or 26 and later, when running from source. Development uses Node 26 LTS (see [`.nvmrc`](https://github.com/rubentalstra/librechat-prom-exporter/blob/main/.nvmrc) at the repo root)
+1. **Node.js** 26 LTS or later, when running from source (see [`.nvmrc`](https://github.com/rubentalstra/librechat-prom-exporter/blob/main/.nvmrc) at the repo root)
 2. **MongoDB 7+** — LibreChat's default `docker-compose.yml` ships `mongo:8.0`. Older Mongo versions silently emit `0` for percentile metrics (`librechat_conversation_length_p{50,90,95}`, `librechat_file_size_p{50,95}_bytes`) because `$percentile` is a 7.0+ operator.
 3. **Docker** (recommended path; see [Installation → Docker](./installation/docker)).
 4. **Prometheus** — for scraping the `/metrics` endpoint.

@@ -54,34 +54,6 @@ jobs:
           path: coverage
           if-no-files-found: ignore
 
-  # package.json "engines" also allows Node 24; build_test only covers the
-  # version in .nvmrc.
-  test_node_24:
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v7
-
-      - name: Install pnpm
-        uses: pnpm/action-setup@v6.1.1
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v7
-        with:
-          node-version: "24"
-          cache: "pnpm"
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: Build
-        run: pnpm build
-
-      - name: Test
-        run: pnpm test:run
-
   static_analysis:
     runs-on: ubuntu-latest
     permissions:

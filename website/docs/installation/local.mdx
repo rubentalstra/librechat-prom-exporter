@@ -17,11 +17,11 @@ cd librechat-prom-exporter
 
 ## 2. Install
 
-Requires Node.js 24 LTS, or 26 and later. `.nvmrc` selects Node 26 LTS. The pnpm version (12.30.1) is pinned in `package.json` and provided by Corepack.
+Requires Node.js 26 LTS or later, which `.nvmrc` selects. The pnpm version (12.30.1) is pinned in `package.json` and provided by Corepack.
 
 ```bash
 nvm install  # installs and selects Node 26 LTS from .nvmrc
-npm install -g corepack@0.37.0  # one-time; Node 26 doesn't bundle Corepack, Node 24 does
+npm install -g corepack@0.37.0  # one-time; Node 26 doesn't bundle Corepack
 corepack enable
 pnpm install --frozen-lockfile
 ```

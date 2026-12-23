@@ -14,7 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Exact basic counts now use the `_id_` index when `TENANT_ID` is unset, avoiding full document scans ([#250](https://github.com/rubentalstra/librechat-prom-exporter/pull/250)).
-- **Supported Node.js versions are now `^24.0.0 || >=26.0.0`.** Development, CI and Docker use Node 26 LTS with pnpm 12.30.1 and Corepack 0.37.0 ([#251](https://github.com/rubentalstra/librechat-prom-exporter/pull/251)).
+- **Running from source now requires Node.js 26 LTS or later** (previously 24). Development, CI and Docker all use Node 26 with pnpm 12.30.1 and Corepack 0.37.0 ([#251](https://github.com/rubentalstra/librechat-prom-exporter/pull/251)).
 - Replaced the deprecated `prom-client` with its official successor, `@prometheus-io/client` ([#251](https://github.com/rubentalstra/librechat-prom-exporter/pull/251)).
 - Updated exporter and docs dependencies, the Dockerfile base images and the Compose Prometheus image (3.17.0) ([#251](https://github.com/rubentalstra/librechat-prom-exporter/pull/251)).
 - Mongoose stays on 8.x because `@librechat/data-schemas` requires `mongoose ^8.24.9`; TypeScript stays on 6.0 because `typescript-eslint` requires a version below 6.1.
