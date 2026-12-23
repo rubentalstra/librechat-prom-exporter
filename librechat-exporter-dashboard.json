@@ -560,15 +560,6 @@
           }
         },
         {
-          "expr": "increase(librechat_project_count[$__range])",
-          "legendFormat": "Project Count",
-          "refId": "D",
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${DS_PROMETHEUS}"
-          }
-        },
-        {
           "expr": "increase(librechat_shared_link_count[$__range])",
           "legendFormat": "Shared Link Count",
           "refId": "E",

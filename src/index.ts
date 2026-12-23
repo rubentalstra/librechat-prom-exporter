@@ -17,14 +17,12 @@ import {
   waitForIdle,
 } from "./metrics/index.js";
 import { assertIndexes } from "./metrics/indexAssertions.js";
-import { installTenantHooks } from "./metrics/tenantHooks.js";
 import { buildMetricsAuth } from "./middleware/metricsAuth.js";
 
 const cfg = getConfig();
 const log = logger();
 
 if (cfg.TENANT_ID) {
-  installTenantHooks(cfg.TENANT_ID);
   log.info({ tenantId: cfg.TENANT_ID }, "tenant scoping active");
 }
 

@@ -2,7 +2,6 @@ import client from "@prometheus-io/client";
 import type { Model } from "mongoose";
 
 import { getConfig } from "../config.js";
-import { logger } from "../logger.js";
 import {
   User,
   Action,
@@ -123,74 +122,70 @@ function countBasic<T>(model: Model<T>) {
 }
 
 export async function updateBasicMetrics(): Promise<void> {
-  try {
-    const [
-      userCount,
-      actionCount,
-      agentCount,
-      assistantCount,
-      balanceCount,
-      bannerCount,
-      conversationTagCount,
-      conversationCount,
-      fileCount,
-      keyCount,
-      messageCount,
-      pluginAuthCount,
-      presetCount,
-      promptGroupCount,
-      promptCount,
-      sessionCount,
-      sharedLinkCount,
-      tokenCount,
-      toolCallCount,
-      transactionCount,
-    ] = await Promise.all([
-      countBasic(User),
-      countBasic(Action),
-      countBasic(Agent),
-      countBasic(Assistant),
-      countBasic(Balance),
-      countBasic(Banner),
-      countBasic(ConversationTag),
-      countBasic(Conversation),
-      countBasic(File),
-      countBasic(Key),
-      countBasic(Message),
-      countBasic(PluginAuth),
-      countBasic(Preset),
-      countBasic(PromptGroup),
-      countBasic(Prompt),
-      countBasic(Session),
-      countBasic(SharedLink),
-      countBasic(Token),
-      countBasic(ToolCall),
-      countBasic(Transaction),
-    ]);
-    basicGauges.users.set(userCount);
-    basicGauges.actions.set(actionCount);
-    basicGauges.agents.set(agentCount);
-    basicGauges.assistants.set(assistantCount);
-    basicGauges.balances.set(balanceCount);
-    basicGauges.banners.set(bannerCount);
-    basicGauges.conversationTags.set(conversationTagCount);
-    basicGauges.conversations.set(conversationCount);
-    basicGauges.files.set(fileCount);
-    basicGauges.keys.set(keyCount);
-    basicGauges.messages.set(messageCount);
-    basicGauges.pluginAuth.set(pluginAuthCount);
-    basicGauges.presets.set(presetCount);
-    basicGauges.promptGroups.set(promptGroupCount);
-    basicGauges.prompts.set(promptCount);
-    basicGauges.sessions.set(sessionCount);
-    basicGauges.sharedLinks.set(sharedLinkCount);
-    basicGauges.tokens.set(tokenCount);
-    basicGauges.toolCalls.set(toolCallCount);
-    basicGauges.transactions.set(transactionCount);
+  const [
+    userCount,
+    actionCount,
+    agentCount,
+    assistantCount,
+    balanceCount,
+    bannerCount,
+    conversationTagCount,
+    conversationCount,
+    fileCount,
+    keyCount,
+    messageCount,
+    pluginAuthCount,
+    presetCount,
+    promptGroupCount,
+    promptCount,
+    sessionCount,
+    sharedLinkCount,
+    tokenCount,
+    toolCallCount,
+    transactionCount,
+  ] = await Promise.all([
+    countBasic(User),
+    countBasic(Action),
+    countBasic(Agent),
+    countBasic(Assistant),
+    countBasic(Balance),
+    countBasic(Banner),
+    countBasic(ConversationTag),
+    countBasic(Conversation),
+    countBasic(File),
+    countBasic(Key),
+    countBasic(Message),
+    countBasic(PluginAuth),
+    countBasic(Preset),
+    countBasic(PromptGroup),
+    countBasic(Prompt),
+    countBasic(Session),
+    countBasic(SharedLink),
+    countBasic(Token),
+    countBasic(ToolCall),
+    countBasic(Transaction),
+  ]);
+  basicGauges.users.set(userCount);
+  basicGauges.actions.set(actionCount);
+  basicGauges.agents.set(agentCount);
+  basicGauges.assistants.set(assistantCount);
+  basicGauges.balances.set(balanceCount);
+  basicGauges.banners.set(bannerCount);
+  basicGauges.conversationTags.set(conversationTagCount);
+  basicGauges.conversations.set(conversationCount);
+  basicGauges.files.set(fileCount);
+  basicGauges.keys.set(keyCount);
+  basicGauges.messages.set(messageCount);
+  basicGauges.pluginAuth.set(pluginAuthCount);
+  basicGauges.presets.set(presetCount);
+  basicGauges.promptGroups.set(promptGroupCount);
+  basicGauges.prompts.set(promptCount);
+  basicGauges.sessions.set(sessionCount);
+  basicGauges.sharedLinks.set(sharedLinkCount);
+  basicGauges.tokens.set(tokenCount);
+  basicGauges.toolCalls.set(toolCallCount);
+  basicGauges.transactions.set(transactionCount);
 
-    // basic scrape duration is reported via the [timing] log when
-    // LOG_TIMINGS=true; no per-cycle "updated" line by default.
-  } catch (error) {
-    logger().error({ err: error }, "error updating basic metrics");
-  }
+  // basic scrape duration is reported via the [timing] log when
+  // LOG_TIMINGS=true; no per-cycle "updated" line by default.
 }

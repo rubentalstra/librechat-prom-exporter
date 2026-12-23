@@ -692,67 +692,520 @@ export function extractWebSearchStats(facetResult: unknown): { total: number; un
 export async function updateAdvancedMetrics(): Promise<void> {
   const log = logger();
   const logTimings = getConfig().LOG_TIMINGS;
-  try {
-    let __lastMark = Date.now();
-    const __startMark = __lastMark;
-    const __mark = (label: string): void => {
-      const now = Date.now();
-      const durationSec = (now - __lastMark) / 1000;
-      // Strip trailing parentheticals so dynamic counts in labels
-      // (e.g. "(1020 users)") don't explode histogram cardinality.
-      const section = label.replace(/\s*\([^)]*\)\s*$/, "");
-      advancedGauges.exporterSectionDurationSeconds.observe({ section }, durationSec);
-      if (logTimings) {
-        const cumulativeSec = (now - __startMark) / 1000;
-        log.debug({ section, label, durationSec, cumulativeSec }, "adv-section");
-      }
-      __lastMark = now;
-    };
-    const now = new Date();
-    const fiveMinutesAgo = new Date(now.getTime() - 5 * 60 * 1000);
-    const oneDayAgo = new Date(now.getTime() - 1 * 24 * 60 * 60 * 1000);
-    const sevenDaysAgo = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
-    const thirtyDaysAgo = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
-
-    // Load users once and build an id->email map for in-JS joins (much faster
-    // than re-running $lookup against `users` inside every aggregation).
-    const userDocs = await User.find({}, { email: 1 }).lean();
-    const userIdToEmail: Map<string, string> = new Map();
-    for (const u of userDocs) {
-      if (u && u._id) {
-        userIdToEmail.set(String(u._id), (u.email as string) || "unknown");
-      }
+  let __lastMark = Date.now();
+  const __startMark = __lastMark;
+  const __mark = (label: string): void => {
+    const now = Date.now();
+    const durationSec = (now - __lastMark) / 1000;
+    // Strip trailing parentheticals so dynamic counts in labels
+    // (e.g. "(1020 users)") don't explode histogram cardinality.
+    const section = label.replace(/\s*\([^)]*\)\s*$/, "");
+    advancedGauges.exporterSectionDurationSeconds.observe({ section }, durationSec);
+    if (logTimings) {
+      const cumulativeSec = (now - __startMark) / 1000;
+      log.debug({ section, label, durationSec, cumulativeSec }, "adv-section");
     }
-    __mark(`User map loaded (${userIdToEmail.size} users)`);
+    __lastMark = now;
+  };
+  const now = new Date();
+  const fiveMinutesAgo = new Date(now.getTime() - 5 * 60 * 1000);
+  const oneDayAgo = new Date(now.getTime() - 1 * 24 * 60 * 60 * 1000);
+  const sevenDaysAgo = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
+  const thirtyDaysAgo = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
 
-    // Load conversation->agent map once (only conversations with an agent_id)
-    // so we can avoid a $lookup against `conversations` in the Cost section.
-    const convDocs = await Conversation.find(
-      { agent_id: { $exists: true, $ne: null } },
-      { conversationId: 1, agent_id: 1 },
-    ).lean();
-    const convIdToAgentId: Map<string, string> = new Map();
-    for (const c of convDocs) {
-      if (c && c.conversationId && c.agent_id) {
-        convIdToAgentId.set(String(c.conversationId), String(c.agent_id));
-      }
+  // Load users once and build an id->email map for in-JS joins (much faster
+  // than re-running $lookup against `users` inside every aggregation).
+  const userDocs = await User.find({}, { email: 1 }).lean();
+  const userIdToEmail: Map<string, string> = new Map();
+  for (const u of userDocs) {
+    if (u && u._id) {
+      userIdToEmail.set(String(u._id), (u.email as string) || "unknown");
     }
-    __mark(`Conv->agent map loaded (${convIdToAgentId.size} convs)`);
+  }
+  __mark(`User map loaded (${userIdToEmail.size} users)`);
 
-    // Kick off the heavy Transactions $facet eagerly so it overlaps with the
-    // many lighter aggregations that follow. Both the Token-usage and Cost
-    // sections later await this same promise instead of re-scanning the
-    // collection.
-    const costPipelineProjectEarly = [
-      { $match: { model: { $nin: [null, "unknown", "UNKNOWN"] } } },
+  // Load conversation->agent map once (only conversations with an agent_id)
+  // so we can avoid a $lookup against `conversations` in the Cost section.
+  const convDocs = await Conversation.find(
+    { agent_id: { $exists: true, $ne: null } },
+    { conversationId: 1, agent_id: 1 },
+  ).lean();
+  const convIdToAgentId: Map<string, string> = new Map();
+  for (const c of convDocs) {
+    if (c && c.conversationId && c.agent_id) {
+      convIdToAgentId.set(String(c.conversationId), String(c.agent_id));
+    }
+  }
+  __mark(`Conv->agent map loaded (${convIdToAgentId.size} convs)`);
+
+  // Kick off the heavy Transactions $facet eagerly so it overlaps with the
+  // many lighter aggregations that follow. Both the Token-usage and Cost
+  // sections later await this same promise instead of re-scanning the
+  // collection.
+  const costPipelineProjectEarly = [
+    { $match: { model: { $nin: [null, "unknown", "UNKNOWN"] } } },
+    {
+      $project: {
+        user: 1,
+        conversationId: 1,
+        createdAt: 1,
+        model: 1,
+        tokenType: { $ifNull: ["$tokenType", "unknown"] },
+        rawAmount: 1,
+        tokenValue: {
+          $cond: {
+            if: { $ifNull: ["$tokenValue", false] },
+            then: "$tokenValue",
+            else: {
+              $multiply: [{ $abs: "$rawAmount" }, { $ifNull: ["$rate", 1] }],
+            },
+          },
+        },
+      },
+    },
+    { $addFields: { costUSD: { $divide: [{ $abs: "$tokenValue" }, 1e6] } } },
+  ];
+  const costCombinedAggPromise: Promise<
+    Array<{
+      c24h: Array<{ total: number }>;
+      c7d: Array<{ total: number }>;
+      c30d: Array<{ total: number }>;
+      byUser: Array<{ _id: unknown; cost: number }>;
+      byModelType: Array<{
+        model: string;
+        tokenType: string;
+        tokens: number;
+        convs: number;
+      }>;
+      byModelUser: Array<{
+        _id: { model: string; user: unknown; tokenType: string };
+        tokens: number;
+      }>;
+    }>
+  > = Transaction.aggregate(
+    [
+      ...costPipelineProjectEarly,
+      {
+        $facet: {
+          c24h: [
+            { $match: { createdAt: { $gte: oneDayAgo } } },
+            { $group: { _id: null, total: { $sum: "$costUSD" } } },
+          ],
+          c7d: [
+            { $match: { createdAt: { $gte: sevenDaysAgo } } },
+            { $group: { _id: null, total: { $sum: "$costUSD" } } },
+          ],
+          c30d: [
+            { $match: { createdAt: { $gte: thirtyDaysAgo } } },
+            { $group: { _id: null, total: { $sum: "$costUSD" } } },
+          ],
+          byUser: [{ $group: { _id: "$user", cost: { $sum: "$costUSD" } } }],
+          byModelType: [
+            {
+              $group: {
+                _id: {
+                  model: "$model",
+                  tokenType: "$tokenType",
+                  conv: "$conversationId",
+                },
+                tokens: { $sum: { $abs: "$rawAmount" } },
+              },
+            },
+            {
+              $group: {
+                _id: { model: "$_id.model", tokenType: "$_id.tokenType" },
+                tokens: { $sum: "$tokens" },
+                convs: { $sum: 1 },
+              },
+            },
+            {
+              $project: {
+                _id: 0,
+                model: "$_id.model",
+                tokenType: "$_id.tokenType",
+                tokens: 1,
+                convs: 1,
+              },
+            },
+          ],
+          byModelUser: [
+            {
+              $group: {
+                _id: {
+                  model: "$model",
+                  user: "$user",
+                  tokenType: "$tokenType",
+                },
+                tokens: { $sum: { $abs: "$rawAmount" } },
+              },
+            },
+          ],
+        },
+      },
+    ],
+    { allowDiskUse: true },
+  ).exec();
+  // If a query before the first await below throws, nothing would be listening
+  // for this promise's rejection and Node would exit. This marks it as handled;
+  // awaiting costCombinedAggPromise still throws the original error.
+  costCombinedAggPromise.catch(() => undefined);
+
+  __mark("Message Metrics (run concurrently)");
+
+  // --- Message Metrics (run concurrently) ---
+  const [
+    tokenSumAgg,
+    tokenAvgAgg,
+    errorCount,
+    msgWithAttachCount,
+    totalMsgCount,
+    pluginUsageCount,
+    thumbsUpByTagAgg,
+    thumbsDownByTagAgg,
+  ] = await Promise.all([
+    Message.aggregate([{ $group: { _id: null, total: { $sum: "$tokenCount" } } }], { allowDiskUse: true }),
+    Message.aggregate([{ $group: { _id: null, avg: { $avg: "$tokenCount" } } }], { allowDiskUse: true }),
+    Message.countDocuments({ error: true }),
+    Message.countDocuments({ attachments: { $exists: true, $ne: [] } }),
+    Message.countDocuments({}),
+    Message.countDocuments({ plugin: { $exists: true, $ne: null } }),
+    Message.aggregate(
+      [
+        { $match: { "feedback.rating": "thumbsUp" } },
+        {
+          $group: {
+            _id: {
+              tag: { $ifNull: ["$feedback.tag", "no_tag"] },
+              model: { $ifNull: ["$model", "unknown"] },
+            },
+            count: { $sum: 1 },
+          },
+        },
+      ],
+      { allowDiskUse: true },
+    ),
+    Message.aggregate(
+      [
+        { $match: { "feedback.rating": "thumbsDown" } },
+        {
+          $group: {
+            _id: {
+              tag: { $ifNull: ["$feedback.tag", "no_tag"] },
+              model: { $ifNull: ["$model", "unknown"] },
+            },
+            count: { $sum: 1 },
+          },
+        },
+      ],
+      { allowDiskUse: true },
+    ),
+  ]);
+
+  advancedGauges.messageTokenSum.set(tokenSumAgg[0]?.total || 0);
+  advancedGauges.messageTokenAvg.set(tokenAvgAgg[0]?.avg || 0);
+  advancedGauges.errorMessageCount.set(errorCount);
+  advancedGauges.messageWithAttachmentsCount.set(msgWithAttachCount);
+  const pluginUsagePercent = toPercent(pluginUsageCount, totalMsgCount);
+  advancedGauges.messagePluginUsagePercent.set(pluginUsagePercent);
+
+  // Set feedback totals
+  const thumbsUpTotal = thumbsUpByTagAgg.reduce((sum: number, r: { count: number }) => sum + r.count, 0);
+  const thumbsDownTotal = thumbsDownByTagAgg.reduce((sum: number, r: { count: number }) => sum + r.count, 0);
+  advancedGauges.messageFeedbackThumbsUpTotal.set(thumbsUpTotal);
+  advancedGauges.messageFeedbackThumbsDownTotal.set(thumbsDownTotal);
+
+  // Set feedback metrics by tag and model
+  advancedGauges.messageFeedbackThumbsUpCount.reset();
+  for (const result of thumbsUpByTagAgg) {
+    const tag: string = result._id?.tag || "no_tag";
+    const model: string = result._id?.model || "unknown";
+    advancedGauges.messageFeedbackThumbsUpCount.set({ tag, model }, result.count);
+  }
+
+  advancedGauges.messageFeedbackThumbsDownCount.reset();
+  for (const result of thumbsDownByTagAgg) {
+    const tag: string = result._id?.tag || "no_tag";
+    const model: string = result._id?.model || "unknown";
+    advancedGauges.messageFeedbackThumbsDownCount.set({ tag, model }, result.count);
+  }
+
+  __mark("Banner Metrics");
+
+  // --- Banner Metrics ---
+  const activeBanners = await Banner.countDocuments({
+    displayFrom: { $lte: now },
+    $or: [{ displayTo: null }, { displayTo: { $gte: now } }],
+  });
+  advancedGauges.activeBannerCount.set(activeBanners);
+
+  __mark("File Metrics");
+
+  // --- File Metrics ---
+  const fileBytesAgg = await File.aggregate(
+    [
+      {
+        $group: {
+          _id: null,
+          totalBytes: { $sum: "$bytes" },
+          avgBytes: { $avg: "$bytes" },
+        },
+      },
+    ],
+    { allowDiskUse: true },
+  );
+  advancedGauges.fileTotalBytes.set(fileBytesAgg[0]?.totalBytes || 0);
+  advancedGauges.fileAvgBytes.set(fileBytesAgg[0]?.avgBytes || 0);
+
+  __mark("User Metrics");
+
+  // --- User Metrics ---
+  const userProviderAgg = await User.aggregate([{ $group: { _id: "$provider", count: { $sum: 1 } } }]);
+  advancedGauges.userProviderCount.reset();
+  for (const result of userProviderAgg) {
+    const provider: string = result._id || "unknown";
+    advancedGauges.userProviderCount.set({ provider }, result.count);
+  }
+
+  __mark("User Count By Email Domain");
+
+  // --- User Count By Email Domain ---
+  const domainCountMap: Map<string, number> = new Map();
+  for (const email of userIdToEmail.values()) {
+    const email_domain = extractEmailDomain(email);
+    if (email_domain === "unknown") {
+      continue;
+    }
+    domainCountMap.set(email_domain, (domainCountMap.get(email_domain) || 0) + 1);
+  }
+
+  advancedGauges.userCountByDomain.reset();
+  for (const [email_domain, count] of domainCountMap.entries()) {
+    advancedGauges.userCountByDomain.set({ email_domain }, count);
+  }
+
+  __mark("Active Users in Last 5 Minutes");
+
+  // --- Active Users in Last 5 Minutes ---
+  const activeUserAgg = await Message.aggregate([
+    { $match: { createdAt: { $gte: fiveMinutesAgo } } },
+    { $group: { _id: "$user" } },
+    { $count: "activeUsers" },
+  ]);
+  const activeUsers: number = activeUserAgg.length > 0 ? activeUserAgg[0].activeUsers : 0;
+  advancedGauges.activeUserCount.set(activeUsers);
+
+  __mark("Unique Users");
+
+  // --- Unique Users ---
+  const [uniqueUsers, totalUserCount] = await Promise.all([Message.distinct("user"), User.countDocuments({})]);
+  advancedGauges.uniqueUserCount.set(uniqueUsers.length);
+
+  __mark("Unique Users in Sliding Windows (1, 7 and 30 days)");
+
+  // --- Unique Users in Sliding Windows (1, 7 and 30 days) ---
+  const uniqueUsers1d = await Message.distinct("user", {
+    createdAt: { $gte: oneDayAgo },
+  });
+  const uniqueUsers7d = await Message.distinct("user", {
+    createdAt: { $gte: sevenDaysAgo },
+  });
+  const uniqueUsers30d = await Message.distinct("user", {
+    createdAt: { $gte: thirtyDaysAgo },
+  });
+
+  advancedGauges.uniqueUserCount1d.set(uniqueUsers1d.length);
+  advancedGauges.uniqueUserCount7d.set(uniqueUsers7d.length);
+  advancedGauges.uniqueUserCount30d.set(uniqueUsers30d.length);
+
+  __mark("Adoption Rates (active users / total users)");
+
+  // --- Adoption Rates (active users / total users) ---
+  // Note: 1d adoption rate is identical to periodicityDaily and emitted there.
+  advancedGauges.adoptionRate7d.set(toPercent(uniqueUsers7d.length, totalUserCount));
+  advancedGauges.adoptionRate30d.set(toPercent(uniqueUsers30d.length, totalUserCount));
+
+  __mark("Usage Periodicity Metrics");
+
+  // --- Usage Periodicity Metrics ---
+  // Daily: % of registered users active today
+  advancedGauges.periodicityDaily.set(toPercent(uniqueUsers1d.length, totalUserCount));
+
+  // Weekly: % of registered users with 3+ active days in the last 7 days
+  // Monthly: % of registered users with 5+ active days in the last 30 days
+  const [weeklyPeriodicityAgg, monthlyPeriodicityAgg] = await Promise.all([
+    Message.aggregate([
+      { $match: { createdAt: { $gte: sevenDaysAgo } } },
+      {
+        $group: {
+          _id: {
+            user: "$user",
+            day: { $dateToString: { format: "%Y-%m-%d", date: "$createdAt" } },
+          },
+        },
+      },
+      { $group: { _id: "$_id.user", activeDays: { $sum: 1 } } },
+      { $match: { activeDays: { $gte: 3 } } },
+      { $count: "count" },
+    ]),
+    Message.aggregate([
+      { $match: { createdAt: { $gte: thirtyDaysAgo } } },
+      {
+        $group: {
+          _id: {
+            user: "$user",
+            day: { $dateToString: { format: "%Y-%m-%d", date: "$createdAt" } },
+          },
+        },
+      },
+      { $group: { _id: "$_id.user", activeDays: { $sum: 1 } } },
+      { $match: { activeDays: { $gte: 5 } } },
+      { $count: "count" },
+    ]),
+  ]);
+
+  const weeklyPeriodicityCount = weeklyPeriodicityAgg[0]?.count || 0;
+  const monthlyPeriodicityCount = monthlyPeriodicityAgg[0]?.count || 0;
+  advancedGauges.periodicityWeekly.set(toPercent(weeklyPeriodicityCount, totalUserCount));
+  advancedGauges.periodicityMonthly.set(toPercent(monthlyPeriodicityCount, totalUserCount));
+
+  __mark("Combined Active/Unique Users by Email Domain (5min, 1d, 7d, 30d)");
+
+  // --- Combined Active/Unique Users by Email Domain (5min, 1d, 7d, 30d) ---
+  const usersByDomainResults = await Message.aggregate(
+    [
+      {
+        $facet: {
+          active5min: getDistinctUsersPipeline(fiveMinutesAgo),
+          unique1d: getDistinctUsersPipeline(oneDayAgo),
+          unique7d: getDistinctUsersPipeline(sevenDaysAgo),
+          unique30d: getDistinctUsersPipeline(thirtyDaysAgo),
+        },
+      },
+    ],
+    { allowDiskUse: true },
+  );
+
+  const activeUsersByDomainAgg = bucketUserIdsByDomain(usersByDomainResults[0]?.active5min || [], userIdToEmail);
+  const uniqueUsers1dByDomainAgg = bucketUserIdsByDomain(usersByDomainResults[0]?.unique1d || [], userIdToEmail);
+  const uniqueUsers7dByDomainAgg = bucketUserIdsByDomain(usersByDomainResults[0]?.unique7d || [], userIdToEmail);
+  const uniqueUsers30dByDomainAgg = bucketUserIdsByDomain(usersByDomainResults[0]?.unique30d || [], userIdToEmail);
+
+  advancedGauges.activeUserCountByDomain.reset();
+  for (const result of activeUsersByDomainAgg) {
+    advancedGauges.activeUserCountByDomain.set({ email_domain: result.domain }, result.count);
+  }
+
+  advancedGauges.uniqueUserCount1dByDomain.reset();
+  for (const result of uniqueUsers1dByDomainAgg) {
+    advancedGauges.uniqueUserCount1dByDomain.set({ email_domain: result.domain }, result.count);
+  }
+
+  advancedGauges.uniqueUserCount7dByDomain.reset();
+  for (const result of uniqueUsers7dByDomainAgg) {
+    advancedGauges.uniqueUserCount7dByDomain.set({ email_domain: result.domain }, result.count);
+  }
+
+  advancedGauges.uniqueUserCount30dByDomain.reset();
+  for (const result of uniqueUsers30dByDomainAgg) {
+    advancedGauges.uniqueUserCount30dByDomain.set({ email_domain: result.domain }, result.count);
+  }
+
+  __mark("User Percent By Email Domain (30 days)");
+
+  // --- User Percent By Email Domain (30 days) ---
+  const totalUniqueUsers30d = uniqueUsers30dByDomainAgg.reduce((sum: number, r: { count: number }) => sum + r.count, 0);
+  advancedGauges.userPercentByDomain30d.reset();
+  for (const result of uniqueUsers30dByDomainAgg) {
+    advancedGauges.userPercentByDomain30d.set(
+      { email_domain: result.domain },
+      toPercent(result.count, totalUniqueUsers30d),
+    );
+  }
+
+  __mark("Session Metrics");
+
+  // --- Session Metrics ---
+  const sessionAgg = await Session.aggregate([
+    { $project: { duration: { $subtract: ["$expiration", "$createdAt"] } } },
+    { $group: { _id: null, avgDuration: { $avg: "$duration" } } },
+  ]);
+  advancedGauges.sessionAvgDuration.set((sessionAgg[0]?.avgDuration || 0) / 1000);
+
+  __mark("Prompt Group Metrics");
+
+  // --- Prompt Group Metrics ---
+  const promptGroupAgg = await PromptGroup.aggregate([
+    { $group: { _id: null, avgGenerations: { $avg: "$numberOfGenerations" } } },
+  ]);
+  advancedGauges.promptGroupGenerationsAvg.set(promptGroupAgg[0]?.avgGenerations || 0);
+
+  __mark("Prompt Metrics");
+
+  // --- Prompt Metrics ---
+  const promptAgg = await Prompt.aggregate([{ $group: { _id: "$type", count: { $sum: 1 } } }]);
+  advancedGauges.promptCountByType.reset();
+  for (const result of promptAgg) {
+    const type: string = result._id || "unknown";
+    advancedGauges.promptCountByType.set({ type }, result.count);
+  }
+
+  __mark("Tool Call Metrics");
+
+  // --- Tool Call Metrics ---
+  const toolCallAgg = await ToolCall.aggregate([{ $group: { _id: "$toolId", count: { $sum: 1 } } }]);
+  advancedGauges.toolCallCountByTool.reset();
+  for (const result of toolCallAgg) {
+    const toolId: string = result._id || "unknown";
+    advancedGauges.toolCallCountByTool.set({ toolId }, result.count);
+  }
+
+  __mark("Conversation Metrics");
+
+  // --- Conversation Metrics ---
+  const convAgg = await Conversation.aggregate([
+    { $project: { msgCount: { $size: { $ifNull: ["$messages", []] } } } },
+    { $group: { _id: null, avgMessages: { $avg: "$msgCount" } } },
+  ]);
+  advancedGauges.conversationMessageAvg.set(convAgg[0]?.avgMessages || 0);
+
+  __mark("Transaction Token Metrics (using aggregation)");
+
+  // --- Transaction Token Metrics (using aggregation) ---
+  const tokenAgg = await Transaction.aggregate(
+    [
+      {
+        $group: {
+          _id: null,
+          tokensSum: { $sum: { $abs: "$rawAmount" } },
+          txnCount: { $sum: 1 },
+        },
+      },
+    ],
+    { allowDiskUse: true },
+  );
+  const tokensSum = tokenAgg[0]?.tokensSum || 0;
+  const txnCount = tokenAgg[0]?.txnCount || 0;
+  const tokenAvg = txnCount > 0 ? tokensSum / txnCount : 0;
+  advancedGauges.transactionTokenSum.set(tokensSum);
+  advancedGauges.transactionTokenAvg.set(tokenAvg);
+
+  __mark("Transaction Cost Metrics");
+
+  // --- Transaction Cost Metrics ---
+  // Compute cost per token type and per model using a single aggregation with $facet.
+  const txnCostResults = await Transaction.aggregate(
+    [
+      {
+        $match: {
+          model: { $nin: [null, "unknown", "UNKNOWN"] },
+        },
+      },
       {
         $project: {
-          user: 1,
-          conversationId: 1,
-          createdAt: 1,
-          model: 1,
           tokenType: { $ifNull: ["$tokenType", "unknown"] },
+          effectiveModel: "$model",
           rawAmount: 1,
+          rate: { $ifNull: ["$rate", 1] },
           tokenValue: {
             $cond: {
               if: { $ifNull: ["$tokenValue", false] },
@@ -765,668 +1218,771 @@ export async function updateAdvancedMetrics(): Promise<void> {
         },
       },
       { $addFields: { costUSD: { $divide: [{ $abs: "$tokenValue" }, 1e6] } } },
-    ];
-    const costCombinedAggPromise: Promise<
-      Array<{
-        c24h: Array<{ total: number }>;
-        c7d: Array<{ total: number }>;
-        c30d: Array<{ total: number }>;
-        byUser: Array<{ _id: unknown; cost: number }>;
-        byModelType: Array<{
-          model: string;
-          tokenType: string;
-          tokens: number;
-          convs: number;
-        }>;
-        byModelUser: Array<{
-          _id: { model: string; user: unknown; tokenType: string };
-          tokens: number;
-        }>;
-      }>
-    > = Transaction.aggregate(
-      [
-        ...costPipelineProjectEarly,
-        {
-          $facet: {
-            c24h: [
-              { $match: { createdAt: { $gte: oneDayAgo } } },
-              { $group: { _id: null, total: { $sum: "$costUSD" } } },
-            ],
-            c7d: [
-              { $match: { createdAt: { $gte: sevenDaysAgo } } },
-              { $group: { _id: null, total: { $sum: "$costUSD" } } },
-            ],
-            c30d: [
-              { $match: { createdAt: { $gte: thirtyDaysAgo } } },
-              { $group: { _id: null, total: { $sum: "$costUSD" } } },
-            ],
-            byUser: [{ $group: { _id: "$user", cost: { $sum: "$costUSD" } } }],
-            byModelType: [
-              {
-                $group: {
-                  _id: {
-                    model: "$model",
-                    tokenType: "$tokenType",
-                    conv: "$conversationId",
-                  },
-                  tokens: { $sum: { $abs: "$rawAmount" } },
-                },
+      {
+        $facet: {
+          costByType: [
+            {
+              $group: {
+                _id: "$tokenType",
+                totalCost: { $sum: "$costUSD" },
+                count: { $sum: 1 },
               },
-              {
-                $group: {
-                  _id: { model: "$_id.model", tokenType: "$_id.tokenType" },
-                  tokens: { $sum: "$tokens" },
-                  convs: { $sum: 1 },
-                },
-              },
-              {
-                $project: {
-                  _id: 0,
-                  model: "$_id.model",
-                  tokenType: "$_id.tokenType",
-                  tokens: 1,
-                  convs: 1,
-                },
-              },
-            ],
-            byModelUser: [
-              {
-                $group: {
-                  _id: {
-                    model: "$model",
-                    user: "$user",
-                    tokenType: "$tokenType",
-                  },
-                  tokens: { $sum: { $abs: "$rawAmount" } },
-                },
-              },
-            ],
-          },
-        },
-      ],
-      { allowDiskUse: true },
-    );
-
-    __mark("Message Metrics (run concurrently)");
-
-    // --- Message Metrics (run concurrently) ---
-    const [
-      tokenSumAgg,
-      tokenAvgAgg,
-      errorCount,
-      msgWithAttachCount,
-      totalMsgCount,
-      pluginUsageCount,
-      thumbsUpByTagAgg,
-      thumbsDownByTagAgg,
-    ] = await Promise.all([
-      Message.aggregate([{ $group: { _id: null, total: { $sum: "$tokenCount" } } }], { allowDiskUse: true }),
-      Message.aggregate([{ $group: { _id: null, avg: { $avg: "$tokenCount" } } }], { allowDiskUse: true }),
-      Message.countDocuments({ error: true }),
-      Message.countDocuments({ attachments: { $exists: true, $ne: [] } }),
-      Message.countDocuments({}),
-      Message.countDocuments({ plugin: { $exists: true, $ne: null } }),
-      Message.aggregate(
-        [
-          { $match: { "feedback.rating": "thumbsUp" } },
-          {
-            $group: {
-              _id: {
-                tag: { $ifNull: ["$feedback.tag", "no_tag"] },
-                model: { $ifNull: ["$model", "unknown"] },
-              },
-              count: { $sum: 1 },
             },
-          },
-        ],
-        { allowDiskUse: true },
-      ),
-      Message.aggregate(
-        [
-          { $match: { "feedback.rating": "thumbsDown" } },
-          {
-            $group: {
-              _id: {
-                tag: { $ifNull: ["$feedback.tag", "no_tag"] },
-                model: { $ifNull: ["$model", "unknown"] },
+          ],
+          costByModel: [
+            {
+              $group: {
+                _id: "$effectiveModel",
+                totalCost: { $sum: "$costUSD" },
+                count: { $sum: 1 },
               },
-              count: { $sum: 1 },
             },
-          },
-        ],
-        { allowDiskUse: true },
-      ),
-    ]);
-
-    advancedGauges.messageTokenSum.set(tokenSumAgg[0]?.total || 0);
-    advancedGauges.messageTokenAvg.set(tokenAvgAgg[0]?.avg || 0);
-    advancedGauges.errorMessageCount.set(errorCount);
-    advancedGauges.messageWithAttachmentsCount.set(msgWithAttachCount);
-    const pluginUsagePercent = toPercent(pluginUsageCount, totalMsgCount);
-    advancedGauges.messagePluginUsagePercent.set(pluginUsagePercent);
-
-    // Set feedback totals
-    const thumbsUpTotal = thumbsUpByTagAgg.reduce((sum: number, r: { count: number }) => sum + r.count, 0);
-    const thumbsDownTotal = thumbsDownByTagAgg.reduce((sum: number, r: { count: number }) => sum + r.count, 0);
-    advancedGauges.messageFeedbackThumbsUpTotal.set(thumbsUpTotal);
-    advancedGauges.messageFeedbackThumbsDownTotal.set(thumbsDownTotal);
-
-    // Set feedback metrics by tag and model
-    advancedGauges.messageFeedbackThumbsUpCount.reset();
-    for (const result of thumbsUpByTagAgg) {
-      const tag: string = result._id?.tag || "no_tag";
-      const model: string = result._id?.model || "unknown";
-      advancedGauges.messageFeedbackThumbsUpCount.set({ tag, model }, result.count);
-    }
-
-    advancedGauges.messageFeedbackThumbsDownCount.reset();
-    for (const result of thumbsDownByTagAgg) {
-      const tag: string = result._id?.tag || "no_tag";
-      const model: string = result._id?.model || "unknown";
-      advancedGauges.messageFeedbackThumbsDownCount.set({ tag, model }, result.count);
-    }
-
-    __mark("Banner Metrics");
-
-    // --- Banner Metrics ---
-    const activeBanners = await Banner.countDocuments({
-      displayFrom: { $lte: now },
-      $or: [{ displayTo: null }, { displayTo: { $gte: now } }],
-    });
-    advancedGauges.activeBannerCount.set(activeBanners);
-
-    __mark("File Metrics");
-
-    // --- File Metrics ---
-    const fileBytesAgg = await File.aggregate(
-      [
-        {
-          $group: {
-            _id: null,
-            totalBytes: { $sum: "$bytes" },
-            avgBytes: { $avg: "$bytes" },
-          },
+          ],
+          totalCost: [
+            {
+              $group: {
+                _id: null,
+                totalCost: { $sum: "$costUSD" },
+              },
+            },
+          ],
         },
-      ],
-      { allowDiskUse: true },
-    );
-    advancedGauges.fileTotalBytes.set(fileBytesAgg[0]?.totalBytes || 0);
-    advancedGauges.fileAvgBytes.set(fileBytesAgg[0]?.avgBytes || 0);
+      },
+    ],
+    { allowDiskUse: true },
+  );
+  const costByType = txnCostResults[0]?.costByType || [];
+  const costByModel = txnCostResults[0]?.costByModel || [];
+  const totalCost = txnCostResults[0]?.totalCost[0]?.totalCost || 0;
 
-    __mark("User Metrics");
+  advancedGauges.transactionCostSum.reset();
+  advancedGauges.transactionCostAvg.reset();
+  for (const ct of costByType) {
+    advancedGauges.transactionCostSum.set({ tokenType: ct._id }, ct.totalCost);
+    advancedGauges.transactionCostAvg.set({ tokenType: ct._id }, ct.count > 0 ? ct.totalCost / ct.count : 0);
+  }
+  advancedGauges.transactionCostTotalUSD.set(totalCost);
 
-    // --- User Metrics ---
-    const userProviderAgg = await User.aggregate([{ $group: { _id: "$provider", count: { $sum: 1 } } }]);
-    advancedGauges.userProviderCount.reset();
-    for (const result of userProviderAgg) {
-      const provider: string = result._id || "unknown";
-      advancedGauges.userProviderCount.set({ provider }, result.count);
-    }
+  // Cost per user.
+  const costPerUser = totalUserCount > 0 ? totalCost / totalUserCount : 0;
+  advancedGauges.transactionCostPerUser.set(costPerUser);
 
-    __mark("User Count By Email Domain");
+  // Cost per deployed model.
+  advancedGauges.transactionCostPerModel.reset();
+  for (const cm of costByModel) {
+    advancedGauges.transactionCostPerModel.set({ model: cm._id }, cm.totalCost);
+  }
 
-    // --- User Count By Email Domain ---
-    const domainCountMap: Map<string, number> = new Map();
-    for (const email of userIdToEmail.values()) {
-      const email_domain = extractEmailDomain(email);
-      if (email_domain === "unknown") {
-        continue;
+  __mark("Token usage per model per user / email domain");
+
+  // --- Token usage per model per user / email domain ---
+  // Awaits the eagerly-kicked Transactions $facet started after the user-map
+  // load (see top of function). The same result is also reused by the Cost
+  // section later, so the Transaction collection is only scanned once.
+  const costCombinedAggEarly = await costCombinedAggPromise;
+  const tokensByModelUserGrouped: Array<{
+    _id: { model: string; user: unknown; tokenType: string };
+    tokens: number;
+  }> = costCombinedAggEarly[0]?.byModelUser || [];
+  const tokensByModelUserAgg: Array<{
+    model: string;
+    tokenType: string;
+    email: string | null;
+    tokens: number;
+  }> = tokensByModelUserGrouped.map((row) => ({
+    model: row._id.model,
+    tokenType: row._id.tokenType,
+    email: userIdToEmail.get(String(row._id.user)) || null,
+    tokens: row.tokens,
+  }));
+
+  advancedGauges.transactionTokenSumByModelDomain.reset();
+  const tokensByModelDomain: Map<string, number> = new Map();
+  for (const row of tokensByModelUserAgg) {
+    const email = row.email || "unknown";
+    const emailDomain = extractEmailDomain(email);
+
+    const domainKey = `${row.model}\u0000${row.tokenType}\u0000${emailDomain}`;
+    tokensByModelDomain.set(domainKey, (tokensByModelDomain.get(domainKey) || 0) + row.tokens);
+  }
+  for (const [key, tokens] of tokensByModelDomain.entries()) {
+    const [model = "unknown", tokenType = "unknown", email_domain = "unknown"] = key.split("\u0000");
+    advancedGauges.transactionTokenSumByModelDomain.set({ model, tokenType, email_domain }, tokens);
+  }
+
+  __mark("Action Metrics");
+
+  // --- Action Metrics ---
+  const actionAgg = await Action.aggregate([{ $group: { _id: "$type", count: { $sum: 1 } } }]);
+  advancedGauges.actionCountByType.reset();
+  for (const result of actionAgg) {
+    const type: string = result._id || "unknown";
+    advancedGauges.actionCountByType.set({ type }, result.count);
+  }
+
+  __mark("Deployed Models / Agents / Assistants Metrics");
+
+  // --- Deployed Models / Agents / Assistants Metrics ---
+  const deployedModelsAgg = await Message.aggregate(
+    [{ $match: { model: { $ne: null } } }, { $group: { _id: "$model", count: { $sum: 1 } } }],
+    { allowDiskUse: true },
+  );
+  const agentIds = deployedModelsAgg.map((result: { _id: string; count: number }) => result._id);
+  const agents = await Agent.find({ id: { $in: agentIds } });
+  const agentMap: Map<string, string> = new Map();
+  agents.forEach((agent: { id: string; name?: string }) => {
+    agentMap.set(agent.id, agent.name ? agent.name : agent.id);
+  });
+
+  advancedGauges.deployedModelUsageCount.reset();
+  advancedGauges.agentUsageCount.reset();
+  advancedGauges.assistantUsageCount.reset();
+  advancedGauges.agentUsageByDomainCount.reset();
+
+  for (const result of deployedModelsAgg) {
+    const id: string = result._id;
+    if (id.startsWith("agent_")) {
+      if (agentMap.has(id)) {
+        const displayName = agentMap.get(id)!;
+        advancedGauges.agentUsageCount.set({ agent: displayName }, result.count);
       }
-      domainCountMap.set(email_domain, (domainCountMap.get(email_domain) || 0) + 1);
+    } else if (id.startsWith("assistant_")) {
+      if (agentMap.has(id)) {
+        const displayName = agentMap.get(id)!;
+        advancedGauges.assistantUsageCount.set({ assistant: displayName }, result.count);
+      }
+    } else {
+      advancedGauges.deployedModelUsageCount.set({ model: id }, result.count);
     }
+  }
 
-    advancedGauges.userCountByDomain.reset();
-    for (const [email_domain, count] of domainCountMap.entries()) {
-      advancedGauges.userCountByDomain.set({ email_domain }, count);
+  __mark("Agent usage broken down by user email and email domain");
+
+  // --- Agent usage broken down by user email and email domain ---
+  const agentUsageByUserAgg: Array<{
+    _id: { model: string; user: string };
+    count: number;
+  }> = await Message.aggregate(
+    [
+      { $match: { model: { $regex: /^agent_/ } } },
+      {
+        $group: {
+          _id: { model: "$model", user: "$user" },
+          count: { $sum: 1 },
+        },
+      },
+    ],
+    { allowDiskUse: true },
+  );
+
+  const agentDomainCounts: Map<string, number> = new Map();
+  for (const row of agentUsageByUserAgg) {
+    const agentId = row._id.model;
+    if (!agentMap.has(agentId)) {
+      continue;
     }
+    const agent = agentMap.get(agentId)!;
+    const email = userIdToEmail.get(String(row._id.user)) || "unknown";
+    const emailDomain = extractEmailDomain(email);
 
-    __mark("Active Users in Last 5 Minutes");
+    const domainKey = `${agent}|${emailDomain}`;
+    agentDomainCounts.set(domainKey, (agentDomainCounts.get(domainKey) || 0) + row.count);
+  }
+  for (const [key, count] of agentDomainCounts.entries()) {
+    const sepIdx = key.indexOf("|");
+    const agent = key.slice(0, sepIdx);
+    const email_domain = key.slice(sepIdx + 1);
+    advancedGauges.agentUsageByDomainCount.set({ agent, email_domain }, count);
+  }
 
-    // --- Active Users in Last 5 Minutes ---
-    const activeUserAgg = await Message.aggregate([
-      { $match: { createdAt: { $gte: fiveMinutesAgo } } },
-      { $group: { _id: "$user" } },
-      { $count: "activeUsers" },
-    ]);
-    const activeUsers: number = activeUserAgg.length > 0 ? activeUserAgg[0].activeUsers : 0;
-    advancedGauges.activeUserCount.set(activeUsers);
+  __mark("Parallelized: Feedback, Distinct Models, MCP (independent queries)");
 
-    __mark("Unique Users");
-
-    // --- Unique Users ---
-    const [uniqueUsers, totalUserCount] = await Promise.all([Message.distinct("user"), User.countDocuments({})]);
-    advancedGauges.uniqueUserCount.set(uniqueUsers.length);
-
-    __mark("Unique Users in Sliding Windows (1, 7 and 30 days)");
-
-    // --- Unique Users in Sliding Windows (1, 7 and 30 days) ---
-    const uniqueUsers1d = await Message.distinct("user", {
-      createdAt: { $gte: oneDayAgo },
-    });
-    const uniqueUsers7d = await Message.distinct("user", {
-      createdAt: { $gte: sevenDaysAgo },
-    });
-    const uniqueUsers30d = await Message.distinct("user", {
-      createdAt: { $gte: thirtyDaysAgo },
-    });
-
-    advancedGauges.uniqueUserCount1d.set(uniqueUsers1d.length);
-    advancedGauges.uniqueUserCount7d.set(uniqueUsers7d.length);
-    advancedGauges.uniqueUserCount30d.set(uniqueUsers30d.length);
-
-    __mark("Adoption Rates (active users / total users)");
-
-    // --- Adoption Rates (active users / total users) ---
-    // Note: 1d adoption rate is identical to periodicityDaily and emitted there.
-    advancedGauges.adoptionRate7d.set(toPercent(uniqueUsers7d.length, totalUserCount));
-    advancedGauges.adoptionRate30d.set(toPercent(uniqueUsers30d.length, totalUserCount));
-
-    __mark("Usage Periodicity Metrics");
-
-    // --- Usage Periodicity Metrics ---
-    // Daily: % of registered users active today
-    advancedGauges.periodicityDaily.set(toPercent(uniqueUsers1d.length, totalUserCount));
-
-    // Weekly: % of registered users with 3+ active days in the last 7 days
-    // Monthly: % of registered users with 5+ active days in the last 30 days
-    const [weeklyPeriodicityAgg, monthlyPeriodicityAgg] = await Promise.all([
-      Message.aggregate([
-        { $match: { createdAt: { $gte: sevenDaysAgo } } },
-        {
-          $group: {
-            _id: {
-              user: "$user",
-              day: { $dateToString: { format: "%Y-%m-%d", date: "$createdAt" } },
+  // --- Parallelized: Feedback, Distinct Models, MCP (independent queries) ---
+  const [feedbackByModel30dAgg, distinctModelsAgg, toolCallContentAgg, webSearchAllTimeAgg] = await Promise.all([
+    // Feedback by model/agent (30d) — only assistant messages are eligible
+    Message.aggregate([
+      {
+        $match: {
+          createdAt: { $gte: thirtyDaysAgo },
+          model: { $ne: null },
+          isCreatedByUser: false,
+        },
+      },
+      {
+        $group: {
+          _id: "$model",
+          total: { $sum: 1 },
+          thumbsUp: {
+            $sum: { $cond: [{ $eq: ["$feedback.rating", "thumbsUp"] }, 1, 0] },
+          },
+          thumbsDown: {
+            $sum: {
+              $cond: [{ $eq: ["$feedback.rating", "thumbsDown"] }, 1, 0],
             },
           },
         },
-        { $group: { _id: "$_id.user", activeDays: { $sum: 1 } } },
-        { $match: { activeDays: { $gte: 3 } } },
-        { $count: "count" },
-      ]),
-      Message.aggregate([
-        { $match: { createdAt: { $gte: thirtyDaysAgo } } },
-        {
-          $group: {
-            _id: {
-              user: "$user",
-              day: { $dateToString: { format: "%Y-%m-%d", date: "$createdAt" } },
-            },
+      },
+    ]),
+    // Distinct deployed model names
+    Message.aggregate([{ $match: { model: { $ne: null } } }, { $group: { _id: "$model" } }]),
+    // MCP tool call content (30d)
+    Message.aggregate([
+      {
+        $match: {
+          createdAt: { $gte: thirtyDaysAgo },
+          "content.type": "tool_call",
+        },
+      },
+      { $unwind: "$content" },
+      { $match: { "content.type": "tool_call" } },
+      {
+        $addFields: {
+          toolName: {
+            $ifNull: ["$content.tool_call.name", { $ifNull: ["$content.tool_call.function.name", "unknown"] }],
           },
         },
-        { $group: { _id: "$_id.user", activeDays: { $sum: 1 } } },
-        { $match: { activeDays: { $gte: 5 } } },
-        { $count: "count" },
-      ]),
-    ]);
-
-    const weeklyPeriodicityCount = weeklyPeriodicityAgg[0]?.count || 0;
-    const monthlyPeriodicityCount = monthlyPeriodicityAgg[0]?.count || 0;
-    advancedGauges.periodicityWeekly.set(toPercent(weeklyPeriodicityCount, totalUserCount));
-    advancedGauges.periodicityMonthly.set(toPercent(monthlyPeriodicityCount, totalUserCount));
-
-    __mark("Combined Active/Unique Users by Email Domain (5min, 1d, 7d, 30d)");
-
-    // --- Combined Active/Unique Users by Email Domain (5min, 1d, 7d, 30d) ---
-    const usersByDomainResults = await Message.aggregate(
+      },
+      {
+        $facet: {
+          totalToolCalls: [{ $count: "count" }],
+          mcpTotal: [{ $match: { toolName: { $regex: "_mcp_" } } }, { $count: "count" }],
+          mcpByTool: [
+            { $match: { toolName: { $regex: "_mcp_" } } },
+            { $group: { _id: "$toolName", count: { $sum: 1 } } },
+          ],
+          mcpUniqueUsers: [
+            { $match: { toolName: { $regex: "_mcp_" } } },
+            { $group: { _id: "$user" } },
+            { $count: "count" },
+          ],
+          webSearchTotal: [{ $match: { toolName: "web_search" } }, { $count: "count" }],
+          webSearchUniqueUsers: [
+            { $match: { toolName: "web_search" } },
+            { $group: { _id: "$user" } },
+            { $count: "count" },
+          ],
+        },
+      },
+    ]),
+    // Web search tool usage (all time). `web_search` invocations are
+    // recorded as message content parts, so this scans the (large,
+    // unbounded-by-date) messages collection; `allowDiskUse` keeps the
+    // $unwind off the wire memory limit. Runs in parallel with the 30d
+    // aggregation above rather than adding a serial round trip.
+    Message.aggregate(
       [
+        { $match: { "content.type": "tool_call" } },
+        { $unwind: "$content" },
+        { $match: { "content.type": "tool_call" } },
+        {
+          $addFields: {
+            toolName: {
+              $ifNull: ["$content.tool_call.name", { $ifNull: ["$content.tool_call.function.name", "unknown"] }],
+            },
+          },
+        },
+        { $match: { toolName: "web_search" } },
         {
           $facet: {
-            active5min: getDistinctUsersPipeline(fiveMinutesAgo),
-            unique1d: getDistinctUsersPipeline(oneDayAgo),
-            unique7d: getDistinctUsersPipeline(sevenDaysAgo),
-            unique30d: getDistinctUsersPipeline(thirtyDaysAgo),
+            total: [{ $count: "count" }],
+            uniqueUsers: [{ $group: { _id: "$user" } }, { $count: "count" }],
           },
         },
       ],
       { allowDiskUse: true },
-    );
+    ),
+  ]);
 
-    const activeUsersByDomainAgg = bucketUserIdsByDomain(usersByDomainResults[0]?.active5min || [], userIdToEmail);
-    const uniqueUsers1dByDomainAgg = bucketUserIdsByDomain(usersByDomainResults[0]?.unique1d || [], userIdToEmail);
-    const uniqueUsers7dByDomainAgg = bucketUserIdsByDomain(usersByDomainResults[0]?.unique7d || [], userIdToEmail);
-    const uniqueUsers30dByDomainAgg = bucketUserIdsByDomain(usersByDomainResults[0]?.unique30d || [], userIdToEmail);
+  __mark("Feedback Percentage + Net Satisfaction by Model / Agent (30 days)");
 
-    advancedGauges.activeUserCountByDomain.reset();
-    for (const result of activeUsersByDomainAgg) {
-      advancedGauges.activeUserCountByDomain.set({ email_domain: result.domain }, result.count);
+  // --- Feedback Percentage + Net Satisfaction by Model / Agent (30 days) ---
+  advancedGauges.feedbackThumbsUpPercentByModel30d.reset();
+  advancedGauges.feedbackThumbsDownPercentByModel30d.reset();
+  advancedGauges.feedbackThumbsUpPercentByAgent30d.reset();
+  advancedGauges.feedbackThumbsDownPercentByAgent30d.reset();
+  advancedGauges.netSatisfactionByModel30d.reset();
+  advancedGauges.netSatisfactionByAgent30d.reset();
+
+  let totalAssistantMessages30d = 0;
+  let totalFeedbackMessages30d = 0;
+
+  for (const result of feedbackByModel30dAgg) {
+    const id: string = result._id;
+    const total: number = result.total;
+    if (total === 0) {
+      continue;
     }
 
-    advancedGauges.uniqueUserCount1dByDomain.reset();
-    for (const result of uniqueUsers1dByDomainAgg) {
-      advancedGauges.uniqueUserCount1dByDomain.set({ email_domain: result.domain }, result.count);
+    totalAssistantMessages30d += total;
+    totalFeedbackMessages30d += result.thumbsUp + result.thumbsDown;
+
+    const upPct = toPercent(result.thumbsUp, total);
+    const downPct = toPercent(result.thumbsDown, total);
+    const netSatisfaction = toPercent(result.thumbsUp - result.thumbsDown, total);
+
+    const entityType = id.split("_")[0];
+    switch (entityType) {
+      case "agent": {
+        const displayName = agentMap.get(id) || id;
+        advancedGauges.feedbackThumbsUpPercentByAgent30d.set({ agent: displayName }, upPct);
+        advancedGauges.feedbackThumbsDownPercentByAgent30d.set({ agent: displayName }, downPct);
+        advancedGauges.netSatisfactionByAgent30d.set({ agent: displayName }, netSatisfaction);
+        break;
+      }
+      case "assistant":
+        // add for future assistant metrics
+        break;
+      // had to be defaults as model have different naming conventions and we want to capture all models even if they don't follow a strict pattern
+      default:
+        advancedGauges.feedbackThumbsUpPercentByModel30d.set({ model: id }, upPct);
+        advancedGauges.feedbackThumbsDownPercentByModel30d.set({ model: id }, downPct);
+        advancedGauges.netSatisfactionByModel30d.set({ model: id }, netSatisfaction);
+        break;
     }
+  }
 
-    advancedGauges.uniqueUserCount7dByDomain.reset();
-    for (const result of uniqueUsers7dByDomainAgg) {
-      advancedGauges.uniqueUserCount7dByDomain.set({ email_domain: result.domain }, result.count);
-    }
+  // Feedback engagement rate: % of assistant messages that received any feedback
+  advancedGauges.feedbackEngagementRate30d.set(toPercent(totalFeedbackMessages30d, totalAssistantMessages30d));
 
-    advancedGauges.uniqueUserCount30dByDomain.reset();
-    for (const result of uniqueUsers30dByDomainAgg) {
-      advancedGauges.uniqueUserCount30dByDomain.set({ email_domain: result.domain }, result.count);
-    }
+  __mark("Distinct Deployed Model Names");
 
-    __mark("User Percent By Email Domain (30 days)");
+  // --- Distinct Deployed Model Names ---
+  const filteredDistinctModels = distinctModelsAgg.filter((doc: { _id: string }) => {
+    const id: string = doc._id;
+    return !id.startsWith("agent_") && !id.startsWith("assistant_");
+  });
+  advancedGauges.deployedModelNamesCount.set(filteredDistinctModels.length);
 
-    // --- User Percent By Email Domain (30 days) ---
-    const totalUniqueUsers30d = uniqueUsers30dByDomainAgg.reduce(
-      (sum: number, r: { count: number }) => sum + r.count,
-      0,
-    );
-    advancedGauges.userPercentByDomain30d.reset();
-    for (const result of uniqueUsers30dByDomainAgg) {
-      advancedGauges.userPercentByDomain30d.set(
-        { email_domain: result.domain },
-        toPercent(result.count, totalUniqueUsers30d),
-      );
-    }
+  __mark("MCP Utilization Metrics (30 days)");
 
-    __mark("Session Metrics");
+  // --- MCP Utilization Metrics (30 days) ---
+  const totalToolCalls30d = toolCallContentAgg[0]?.totalToolCalls[0]?.count || 0;
+  const mcpTotal = toolCallContentAgg[0]?.mcpTotal[0]?.count || 0;
+  const mcpByTool = toolCallContentAgg[0]?.mcpByTool || [];
+  const mcpUsers = toolCallContentAgg[0]?.mcpUniqueUsers[0]?.count || 0;
 
-    // --- Session Metrics ---
-    const sessionAgg = await Session.aggregate([
-      { $project: { duration: { $subtract: ["$expiration", "$createdAt"] } } },
-      { $group: { _id: null, avgDuration: { $avg: "$duration" } } },
-    ]);
-    advancedGauges.sessionAvgDuration.set((sessionAgg[0]?.avgDuration || 0) / 1000);
+  advancedGauges.mcpToolCallCount30d.set(mcpTotal);
 
-    __mark("Prompt Group Metrics");
+  advancedGauges.mcpToolCallCountByTool30d.reset();
+  for (const result of mcpByTool) {
+    advancedGauges.mcpToolCallCountByTool30d.set({ toolId: result._id }, result.count);
+  }
 
-    // --- Prompt Group Metrics ---
-    const promptGroupAgg = await PromptGroup.aggregate([
-      { $group: { _id: null, avgGenerations: { $avg: "$numberOfGenerations" } } },
-    ]);
-    advancedGauges.promptGroupGenerationsAvg.set(promptGroupAgg[0]?.avgGenerations || 0);
+  advancedGauges.mcpUniqueUserCount30d.set(mcpUsers);
+  advancedGauges.mcpUtilizationPercent30d.set(toPercent(mcpTotal, totalToolCalls30d));
 
-    __mark("Prompt Metrics");
+  __mark("Web Search Usage Metrics");
 
-    // --- Prompt Metrics ---
-    const promptAgg = await Prompt.aggregate([{ $group: { _id: "$type", count: { $sum: 1 } } }]);
-    advancedGauges.promptCountByType.reset();
-    for (const result of promptAgg) {
-      const type: string = result._id || "unknown";
-      advancedGauges.promptCountByType.set({ type }, result.count);
-    }
+  // --- Web Search Usage Metrics ---
+  // 30d stats ride the shared toolCallContentAgg $facet (no extra scan);
+  // all-time stats come from the dedicated aggregation added to the same
+  // parallel batch. Both use the same branch shape (total + uniqueUsers),
+  // so a single helper maps them.
+  const webSearch30d = extractWebSearchStats([
+    {
+      total: toolCallContentAgg[0]?.webSearchTotal,
+      uniqueUsers: toolCallContentAgg[0]?.webSearchUniqueUsers,
+    },
+  ]);
+  advancedGauges.webSearchCallCount30d.set(webSearch30d.total);
+  advancedGauges.webSearchUniqueUsers30d.set(webSearch30d.uniqueUsers);
 
-    __mark("Tool Call Metrics");
+  const webSearchAllTime = extractWebSearchStats(webSearchAllTimeAgg);
+  advancedGauges.webSearchCallCount.set(webSearchAllTime.total);
+  advancedGauges.webSearchUniqueUsers.set(webSearchAllTime.uniqueUsers);
 
-    // --- Tool Call Metrics ---
-    const toolCallAgg = await ToolCall.aggregate([{ $group: { _id: "$toolId", count: { $sum: 1 } } }]);
-    advancedGauges.toolCallCountByTool.reset();
-    for (const result of toolCallAgg) {
-      const toolId: string = result._id || "unknown";
-      advancedGauges.toolCallCountByTool.set({ toolId }, result.count);
-    }
+  // ============================================================
+  // === Extended metrics (Activity, Quality, Cost, Agents...) ===
+  // ============================================================
 
-    __mark("Conversation Metrics");
+  __mark("Activity & engagement (parallel)");
 
-    // --- Conversation Metrics ---
-    const convAgg = await Conversation.aggregate([
-      { $project: { msgCount: { $size: "$messages" } } },
-      { $group: { _id: null, avgMessages: { $avg: "$msgCount" } } },
-    ]);
-    advancedGauges.conversationMessageAvg.set(convAgg[0]?.avgMessages || 0);
+  // --- Activity & engagement (parallel) ---
+  const [
+    msg24h,
+    msg7d,
+    msg30d,
+    msgByHourAgg,
+    msgByWeekdayAgg,
+    newUsers30dCount,
+    newConv24h,
+    newConv7d,
+    newConv30d,
+    registered7dPlus,
+    registered30dPlus,
+    powerUserAgg,
+  ] = await Promise.all([
+    Message.countDocuments({ createdAt: { $gte: oneDayAgo } }),
+    Message.countDocuments({ createdAt: { $gte: sevenDaysAgo } }),
+    Message.countDocuments({ createdAt: { $gte: thirtyDaysAgo } }),
+    Message.aggregate([
+      { $match: { createdAt: { $gte: thirtyDaysAgo } } },
+      { $group: { _id: { $hour: "$createdAt" }, count: { $sum: 1 } } },
+    ]),
+    Message.aggregate([
+      { $match: { createdAt: { $gte: thirtyDaysAgo } } },
+      { $group: { _id: { $dayOfWeek: "$createdAt" }, count: { $sum: 1 } } },
+    ]),
+    User.countDocuments({ createdAt: { $gte: thirtyDaysAgo } }),
+    Conversation.countDocuments({ createdAt: { $gte: oneDayAgo } }),
+    Conversation.countDocuments({ createdAt: { $gte: sevenDaysAgo } }),
+    Conversation.countDocuments({ createdAt: { $gte: thirtyDaysAgo } }),
+    User.countDocuments({ createdAt: { $lte: sevenDaysAgo } }),
+    User.countDocuments({ createdAt: { $lte: thirtyDaysAgo } }),
+    Message.aggregate([
+      { $match: { createdAt: { $gte: thirtyDaysAgo } } },
+      { $group: { _id: "$user", msgCount: { $sum: 1 } } },
+      {
+        $bucket: {
+          groupBy: "$msgCount",
+          boundaries: [1, 10, 50, Number.MAX_SAFE_INTEGER],
+          default: "other",
+          output: { count: { $sum: 1 } },
+        },
+      },
+    ]),
+  ]);
 
-    __mark("Transaction Token Metrics (using aggregation)");
+  advancedGauges.messagesTotal24h.set(msg24h);
+  advancedGauges.messagesTotal7d.set(msg7d);
+  advancedGauges.messagesTotal30d.set(msg30d);
+  advancedGauges.newUsers30d.set(newUsers30dCount);
+  advancedGauges.newConversations24h.set(newConv24h);
+  advancedGauges.newConversations7d.set(newConv7d);
+  advancedGauges.newConversations30d.set(newConv30d);
 
-    // --- Transaction Token Metrics (using aggregation) ---
-    const tokenAgg = await Transaction.aggregate(
-      [
-        {
-          $group: {
-            _id: null,
-            tokensSum: { $sum: { $abs: "$rawAmount" } },
-            txnCount: { $sum: 1 },
+  advancedGauges.messagesByHourOfDay.reset();
+  for (let h = 0; h < 24; h++) {
+    advancedGauges.messagesByHourOfDay.set({ hour: String(h) }, 0);
+  }
+  for (const row of msgByHourAgg) {
+    advancedGauges.messagesByHourOfDay.set({ hour: String(row._id) }, row.count);
+  }
+
+  advancedGauges.messagesByWeekday.reset();
+  for (let w = 1; w <= 7; w++) {
+    advancedGauges.messagesByWeekday.set({ weekday: String(w) }, 0);
+  }
+  for (const row of msgByWeekdayAgg) {
+    advancedGauges.messagesByWeekday.set({ weekday: String(row._id) }, row.count);
+  }
+
+  // Retention: % registered N days ago who were active in the last N days
+  advancedGauges.userRetentionD7Percent.set(toPercent(uniqueUsers7d.length, registered7dPlus));
+  advancedGauges.userRetentionD30Percent.set(toPercent(uniqueUsers30d.length, registered30dPlus));
+
+  // Avg messages per active user in 30d
+  advancedGauges.avgMessagesPerUser30d.set(uniqueUsers30d.length > 0 ? msg30d / uniqueUsers30d.length : 0);
+
+  // Power user tier buckets
+  advancedGauges.powerUsersCount30d.reset();
+  const tierLabels: Record<string, string> = {
+    "1": "light",
+    "10": "medium",
+    "50": "heavy",
+  };
+  for (const row of powerUserAgg) {
+    const tier = tierLabels[String(row._id)] || "other";
+    advancedGauges.powerUsersCount30d.set({ tier }, row.count);
+  }
+
+  __mark("Conversation quality (parallel)");
+
+  // --- Conversation quality (parallel) ---
+  const [convLengthPercAgg, convDurationAgg, unfinishedCount, errorByModelAgg, err30dCount] = await Promise.all([
+    Conversation.aggregate([
+      { $project: { msgCount: { $size: { $ifNull: ["$messages", []] } } } },
+      {
+        $group: {
+          _id: null,
+          p: {
+            $percentile: {
+              p: [0.5, 0.9, 0.95],
+              input: "$msgCount",
+              method: "approximate",
+            },
           },
         },
-      ],
-      { allowDiskUse: true },
-    );
-    const tokensSum = tokenAgg[0]?.tokensSum || 0;
-    const txnCount = tokenAgg[0]?.txnCount || 0;
-    const tokenAvg = txnCount > 0 ? tokensSum / txnCount : 0;
-    advancedGauges.transactionTokenSum.set(tokensSum);
-    advancedGauges.transactionTokenAvg.set(tokenAvg);
+      } as PipelineStage.Group, // MongoDB supports $percentile; Mongoose 8's group type omits it.
+    ]).catch(() => [] as Array<{ p: number[] }>),
+    Message.aggregate([
+      {
+        $group: {
+          _id: "$conversationId",
+          firstAt: { $min: "$createdAt" },
+          lastAt: { $max: "$createdAt" },
+        },
+      },
+      {
+        $project: {
+          durationSec: {
+            $divide: [{ $subtract: ["$lastAt", "$firstAt"] }, 1000],
+          },
+        },
+      },
+      { $group: { _id: null, avg: { $avg: "$durationSec" } } },
+    ]),
+    Message.countDocuments({ unfinished: true }),
+    Message.aggregate([
+      {
+        $match: {
+          model: { $ne: null },
+          createdAt: { $gte: thirtyDaysAgo },
+        },
+      },
+      {
+        $group: {
+          _id: "$model",
+          total: { $sum: 1 },
+          errors: {
+            $sum: { $cond: [{ $eq: ["$error", true] }, 1, 0] },
+          },
+        },
+      },
+    ]),
+    Message.countDocuments({
+      error: true,
+      createdAt: { $gte: thirtyDaysAgo },
+    }),
+  ]);
 
-    __mark("Transaction Cost Metrics");
+  const convPerc = convLengthPercAgg[0]?.p as number[] | undefined;
+  advancedGauges.conversationLengthP50.set(convPerc?.[0] || 0);
+  advancedGauges.conversationLengthP90.set(convPerc?.[1] || 0);
+  advancedGauges.conversationLengthP95.set(convPerc?.[2] || 0);
+  advancedGauges.conversationDurationSecondsAvg.set(convDurationAgg[0]?.avg || 0);
+  advancedGauges.conversationUnfinishedCount.set(unfinishedCount);
 
-    // --- Transaction Cost Metrics ---
-    // Compute cost per token type and per model using a single aggregation with $facet.
-    const txnCostResults = await Transaction.aggregate(
+  advancedGauges.messageErrorRateByModel.reset();
+  for (const row of errorByModelAgg) {
+    advancedGauges.messageErrorRateByModel.set({ model: row._id }, toPercent(row.errors, row.total));
+  }
+  advancedGauges.messageErrorRate30d.set(toPercent(err30dCount, msg30d));
+
+  __mark("Cost: total per window + cost/conversation + per-domain/user/agent");
+
+  // --- Cost: total per window + cost/conversation + per-domain/user/agent ---
+  const costPipelineProject = [
+    { $match: { model: { $nin: [null, "unknown", "UNKNOWN"] } } },
+    {
+      $project: {
+        user: 1,
+        conversationId: 1,
+        createdAt: 1,
+        model: 1,
+        tokenType: { $ifNull: ["$tokenType", "unknown"] },
+        rawAmount: 1,
+        tokenValue: {
+          $cond: {
+            if: { $ifNull: ["$tokenValue", false] },
+            then: "$tokenValue",
+            else: {
+              $multiply: [{ $abs: "$rawAmount" }, { $ifNull: ["$rate", 1] }],
+            },
+          },
+        },
+      },
+    },
+    { $addFields: { costUSD: { $divide: [{ $abs: "$tokenValue" }, 1e6] } } },
+  ];
+
+  const [costCombinedAgg, costByAgentAgg, totalConvCount] = await Promise.all([
+    // Reuse the eagerly-kicked Transactions $facet started after user-map
+    // load — already awaited in the Token-usage section above. This await
+    // returns immediately because the promise is already resolved.
+    costCombinedAggPromise,
+    // Kept separate from the eager $facet because it's small after we
+    // pre-load the conversation->agent map: just group transactions by
+    // conversationId for the conversations we know belong to an agent.
+    Transaction.aggregate(
       [
+        ...costPipelineProject,
         {
           $match: {
-            model: { $nin: [null, "unknown", "UNKNOWN"] },
-          },
-        },
-        {
-          $project: {
-            tokenType: { $ifNull: ["$tokenType", "unknown"] },
-            effectiveModel: "$model",
-            rawAmount: 1,
-            rate: { $ifNull: ["$rate", 1] },
-            tokenValue: {
-              $cond: {
-                if: { $ifNull: ["$tokenValue", false] },
-                then: "$tokenValue",
-                else: {
-                  $multiply: [{ $abs: "$rawAmount" }, { $ifNull: ["$rate", 1] }],
-                },
-              },
+            conversationId: {
+              $in: Array.from(convIdToAgentId.keys()),
             },
           },
         },
-        { $addFields: { costUSD: { $divide: [{ $abs: "$tokenValue" }, 1e6] } } },
         {
-          $facet: {
-            costByType: [
-              {
-                $group: {
-                  _id: "$tokenType",
-                  totalCost: { $sum: "$costUSD" },
-                  count: { $sum: 1 },
-                },
-              },
-            ],
-            costByModel: [
-              {
-                $group: {
-                  _id: "$effectiveModel",
-                  totalCost: { $sum: "$costUSD" },
-                  count: { $sum: 1 },
-                },
-              },
-            ],
-            totalCost: [
-              {
-                $group: {
-                  _id: null,
-                  totalCost: { $sum: "$costUSD" },
-                },
-              },
-            ],
+          $group: {
+            _id: "$conversationId",
+            cost: { $sum: "$costUSD" },
           },
         },
       ],
       { allowDiskUse: true },
-    );
-    const costByType = txnCostResults[0]?.costByType || [];
-    const costByModel = txnCostResults[0]?.costByModel || [];
-    const totalCost = txnCostResults[0]?.totalCost[0]?.totalCost || 0;
+    ),
+    Conversation.countDocuments({}),
+  ]);
 
-    advancedGauges.transactionCostSum.reset();
-    advancedGauges.transactionCostAvg.reset();
-    for (const ct of costByType) {
-      advancedGauges.transactionCostSum.set({ tokenType: ct._id }, ct.totalCost);
-      advancedGauges.transactionCostAvg.set({ tokenType: ct._id }, ct.count > 0 ? ct.totalCost / ct.count : 0);
+  const costByWindowAgg = costCombinedAgg[0];
+  const costByDomainUserAgg = costCombinedAgg[0]?.byUser || [];
+  const tokensByModelTypeAgg = costCombinedAgg[0]?.byModelType || [];
+
+  advancedGauges.transactionCost24h.set(costByWindowAgg?.c24h[0]?.total || 0);
+  advancedGauges.transactionCost7d.set(costByWindowAgg?.c7d[0]?.total || 0);
+  advancedGauges.transactionCost30d.set(costByWindowAgg?.c30d[0]?.total || 0);
+
+  advancedGauges.transactionCostByEmailDomain.reset();
+  const costByDomainMap: Map<string, number> = new Map();
+  for (const row of costByDomainUserAgg) {
+    const email = userIdToEmail.get(String(row._id)) || "unknown";
+    const domain = extractEmailDomain(email);
+    costByDomainMap.set(domain, (costByDomainMap.get(domain) || 0) + row.cost);
+  }
+  for (const [email_domain, cost] of costByDomainMap.entries()) {
+    advancedGauges.transactionCostByEmailDomain.set({ email_domain }, cost);
+  }
+
+  // Current balance (raw tokenCredits) summed per user email domain. Reuses
+  // the in-JS userIdToEmail join instead of a $lookup against `users`. The
+  // balances collection is small (one doc per user), so a lean read is cheap.
+  const balanceDocs = await Balance.find({}, { user: 1, tokenCredits: 1 }).lean();
+  advancedGauges.balanceCreditsByEmailDomain.reset();
+  for (const { domain, credits } of sumCreditsByEmailDomain(balanceDocs, userIdToEmail)) {
+    advancedGauges.balanceCreditsByEmailDomain.set({ email_domain: domain }, credits);
+  }
+  __mark("Balance Metrics");
+
+  // Tokens per message + prompt/completion ratio per model
+  const tokensByModelTotal: Map<string, number> = new Map();
+  const tokensByModelType: Map<string, Record<string, number>> = new Map();
+  const convsByModel: Map<string, number> = new Map();
+  for (const row of tokensByModelTypeAgg) {
+    const m: string = row.model;
+    tokensByModelTotal.set(m, (tokensByModelTotal.get(m) || 0) + row.tokens);
+    const byType = tokensByModelType.get(m) || {};
+    byType[row.tokenType] = (byType[row.tokenType] || 0) + row.tokens;
+    tokensByModelType.set(m, byType);
+    convsByModel.set(m, Math.max(convsByModel.get(m) || 0, row.convs));
+  }
+  advancedGauges.transactionTokenAvgPerMessageByModel.reset();
+  advancedGauges.transactionPromptCompletionRatioByModel.reset();
+  for (const [m, total] of tokensByModelTotal.entries()) {
+    const convs = convsByModel.get(m) || 0;
+    advancedGauges.transactionTokenAvgPerMessageByModel.set({ model: m }, convs > 0 ? total / convs : 0);
+    const byType = tokensByModelType.get(m) || {};
+    const prompt = byType.prompt || 0;
+    const completion = byType.completion || 0;
+    advancedGauges.transactionPromptCompletionRatioByModel.set({ model: m }, prompt > 0 ? completion / prompt : 0);
+  }
+
+  advancedGauges.transactionCostByAgent.reset();
+  const costByAgentMap: Map<string, number> = new Map();
+  for (const row of costByAgentAgg) {
+    const convId: string = String(row._id);
+    const agentId = convIdToAgentId.get(convId);
+    if (!agentId) {
+      continue;
     }
-    advancedGauges.transactionCostTotalUSD.set(totalCost);
+    costByAgentMap.set(agentId, (costByAgentMap.get(agentId) || 0) + row.cost);
+  }
+  for (const [agentId, cost] of costByAgentMap.entries()) {
+    const displayName = agentMap.get(agentId) || agentId;
+    advancedGauges.transactionCostByAgent.set({ agent: displayName }, cost);
+  }
+  advancedGauges.costPerConversationAvg.set(totalConvCount > 0 ? totalCost / totalConvCount : 0);
 
-    // Cost per user.
-    const costPerUser = totalUserCount > 0 ? totalCost / totalUserCount : 0;
-    advancedGauges.transactionCostPerUser.set(costPerUser);
+  __mark("Agents: unique users, last used, avg messages per use, creation by domain");
 
-    // Cost per deployed model.
-    advancedGauges.transactionCostPerModel.reset();
-    for (const cm of costByModel) {
-      advancedGauges.transactionCostPerModel.set({ model: cm._id }, cm.totalCost);
-    }
-
-    __mark("Token usage per model per user / email domain");
-
-    // --- Token usage per model per user / email domain ---
-    // Awaits the eagerly-kicked Transactions $facet started after the user-map
-    // load (see top of function). The same result is also reused by the Cost
-    // section later, so the Transaction collection is only scanned once.
-    const costCombinedAggEarly = await costCombinedAggPromise;
-    const tokensByModelUserGrouped: Array<{
-      _id: { model: string; user: unknown; tokenType: string };
-      tokens: number;
-    }> = costCombinedAggEarly[0]?.byModelUser || [];
-    const tokensByModelUserAgg: Array<{
-      model: string;
-      tokenType: string;
-      email: string | null;
-      tokens: number;
-    }> = tokensByModelUserGrouped.map((row) => ({
-      model: row._id.model,
-      tokenType: row._id.tokenType,
-      email: userIdToEmail.get(String(row._id.user)) || null,
-      tokens: row.tokens,
-    }));
-
-    advancedGauges.transactionTokenSumByModelDomain.reset();
-    const tokensByModelDomain: Map<string, number> = new Map();
-    for (const row of tokensByModelUserAgg) {
-      const email = row.email || "unknown";
-      const emailDomain = extractEmailDomain(email);
-
-      const domainKey = `${row.model}\u0000${row.tokenType}\u0000${emailDomain}`;
-      tokensByModelDomain.set(domainKey, (tokensByModelDomain.get(domainKey) || 0) + row.tokens);
-    }
-    for (const [key, tokens] of tokensByModelDomain.entries()) {
-      const [model = "unknown", tokenType = "unknown", email_domain = "unknown"] = key.split("\u0000");
-      advancedGauges.transactionTokenSumByModelDomain.set({ model, tokenType, email_domain }, tokens);
-    }
-
-    __mark("Action Metrics");
-
-    // --- Action Metrics ---
-    const actionAgg = await Action.aggregate([{ $group: { _id: "$type", count: { $sum: 1 } } }]);
-    advancedGauges.actionCountByType.reset();
-    for (const result of actionAgg) {
-      const type: string = result._id || "unknown";
-      advancedGauges.actionCountByType.set({ type }, result.count);
-    }
-
-    __mark("Deployed Models / Agents / Assistants Metrics");
-
-    // --- Deployed Models / Agents / Assistants Metrics ---
-    const deployedModelsAgg = await Message.aggregate(
-      [{ $match: { model: { $ne: null } } }, { $group: { _id: "$model", count: { $sum: 1 } } }],
-      { allowDiskUse: true },
-    );
-    const agentIds = deployedModelsAgg.map((result: { _id: string; count: number }) => result._id);
-    const agents = await Agent.find({ id: { $in: agentIds } });
-    const agentMap: Map<string, string> = new Map();
-    agents.forEach((agent: { id: string; name?: string }) => {
-      agentMap.set(agent.id, agent.name ? agent.name : agent.id);
-    });
-
-    advancedGauges.deployedModelUsageCount.reset();
-    advancedGauges.agentUsageCount.reset();
-    advancedGauges.assistantUsageCount.reset();
-    advancedGauges.agentUsageByDomainCount.reset();
-
-    for (const result of deployedModelsAgg) {
-      const id: string = result._id;
-      if (id.startsWith("agent_")) {
-        if (agentMap.has(id)) {
-          const displayName = agentMap.get(id)!;
-          advancedGauges.agentUsageCount.set({ agent: displayName }, result.count);
-        }
-      } else if (id.startsWith("assistant_")) {
-        if (agentMap.has(id)) {
-          const displayName = agentMap.get(id)!;
-          advancedGauges.assistantUsageCount.set({ assistant: displayName }, result.count);
-        }
-      } else {
-        advancedGauges.deployedModelUsageCount.set({ model: id }, result.count);
-      }
-    }
-
-    __mark("Agent usage broken down by user email and email domain");
-
-    // --- Agent usage broken down by user email and email domain ---
-    const agentUsageByUserAgg: Array<{
-      _id: { model: string; user: string };
-      count: number;
-    }> = await Message.aggregate(
+  // --- Agents: unique users, last used, avg messages per use, creation by domain ---
+  // Single $facet over messages matching agent models so the (potentially huge)
+  // Message collection is scanned only once instead of 4 separate times.
+  const [agentFacetAgg, agentAuthorDocs] = await Promise.all([
+    Message.aggregate(
       [
         { $match: { model: { $regex: /^agent_/ } } },
         {
-          $group: {
-            _id: { model: "$model", user: "$user" },
-            count: { $sum: 1 },
+          $facet: {
+            uniqueUsersAll: [
+              { $group: { _id: { model: "$model", user: "$user" } } },
+              { $group: { _id: "$_id.model", users: { $sum: 1 } } },
+            ],
+            uniqueUsers30d: [
+              { $match: { createdAt: { $gte: thirtyDaysAgo } } },
+              { $group: { _id: { model: "$model", user: "$user" } } },
+              { $group: { _id: "$_id.model", users: { $sum: 1 } } },
+            ],
+            lastUsed: [{ $group: { _id: "$model", last: { $max: "$createdAt" } } }],
+            msgsPerConv: [
+              {
+                $group: {
+                  _id: { model: "$model", conv: "$conversationId" },
+                  msgs: { $sum: 1 },
+                },
+              },
+              { $group: { _id: "$_id.model", avgMsgs: { $avg: "$msgs" } } },
+            ],
           },
         },
       ],
       { allowDiskUse: true },
-    );
+    ),
+    Agent.find({}, { author: 1 }).lean(),
+  ]);
 
-    const agentDomainCounts: Map<string, number> = new Map();
-    for (const row of agentUsageByUserAgg) {
-      const agentId = row._id.model;
-      if (!agentMap.has(agentId)) {
-        continue;
-      }
-      const agent = agentMap.get(agentId)!;
-      const email = userIdToEmail.get(String(row._id.user)) || "unknown";
-      const emailDomain = extractEmailDomain(email);
+  const agentFacet = agentFacetAgg[0] || {
+    uniqueUsersAll: [],
+    uniqueUsers30d: [],
+    lastUsed: [],
+    msgsPerConv: [],
+  };
+  const agentUniqueUsersAllAgg = agentFacet.uniqueUsersAll;
+  const agentUniqueUsers30dAgg = agentFacet.uniqueUsers30d;
+  const agentLastUsedAgg = agentFacet.lastUsed;
+  const agentMsgsPerConvAgg = agentFacet.msgsPerConv;
 
-      const domainKey = `${agent}|${emailDomain}`;
-      agentDomainCounts.set(domainKey, (agentDomainCounts.get(domainKey) || 0) + row.count);
+  advancedGauges.agentUniqueUsersCount.reset();
+  for (const row of agentUniqueUsersAllAgg) {
+    const name = agentMap.get(row._id);
+    if (!name) {
+      continue;
     }
-    for (const [key, count] of agentDomainCounts.entries()) {
-      const sepIdx = key.indexOf("|");
-      const agent = key.slice(0, sepIdx);
-      const email_domain = key.slice(sepIdx + 1);
-      advancedGauges.agentUsageByDomainCount.set({ agent, email_domain }, count);
+    advancedGauges.agentUniqueUsersCount.set({ agent: name }, row.users);
+  }
+  advancedGauges.agentUniqueUsers30d.reset();
+  for (const row of agentUniqueUsers30dAgg) {
+    const name = agentMap.get(row._id);
+    if (!name) {
+      continue;
     }
+    advancedGauges.agentUniqueUsers30d.set({ agent: name }, row.users);
+  }
+  advancedGauges.agentLastUsedAgeSeconds.reset();
+  for (const row of agentLastUsedAgg) {
+    const name = agentMap.get(row._id);
+    if (!name) {
+      continue;
+    }
+    const ageSec = (now.getTime() - new Date(row.last).getTime()) / 1000;
+    advancedGauges.agentLastUsedAgeSeconds.set({ agent: name }, ageSec);
+  }
+  advancedGauges.agentAvgMessagesPerUse.reset();
+  for (const row of agentMsgsPerConvAgg) {
+    const name = agentMap.get(row._id);
+    if (!name) {
+      continue;
+    }
+    advancedGauges.agentAvgMessagesPerUse.set({ agent: name }, row.avgMsgs);
+  }
+  advancedGauges.agentCreationCountByDomain.reset();
+  const agentByDomainMap: Map<string, number> = new Map();
+  for (const a of agentAuthorDocs) {
+    const email = userIdToEmail.get(String(a.author)) || "unknown";
+    const domain = extractEmailDomain(email);
+    agentByDomainMap.set(domain, (agentByDomainMap.get(domain) || 0) + 1);
+  }
+  for (const [email_domain, count] of agentByDomainMap.entries()) {
+    advancedGauges.agentCreationCountByDomain.set({ email_domain }, count);
+  }
 
-    __mark("Parallelized: Feedback, Distinct Models, MCP (independent queries)");
+  __mark("MCP per-tool per-domain & unique users + tool call latency");
 
-    // --- Parallelized: Feedback, Distinct Models, MCP (independent queries) ---
-    const [feedbackByModel30dAgg, distinctModelsAgg, toolCallContentAgg, webSearchAllTimeAgg] = await Promise.all([
-      // Feedback by model/agent (30d) — only assistant messages are eligible
-      Message.aggregate([
-        {
-          $match: {
-            createdAt: { $gte: thirtyDaysAgo },
-            model: { $ne: null },
-            isCreatedByUser: false,
-          },
-        },
-        {
-          $group: {
-            _id: "$model",
-            total: { $sum: 1 },
-            thumbsUp: {
-              $sum: { $cond: [{ $eq: ["$feedback.rating", "thumbsUp"] }, 1, 0] },
-            },
-            thumbsDown: {
-              $sum: {
-                $cond: [{ $eq: ["$feedback.rating", "thumbsDown"] }, 1, 0],
-              },
-            },
-          },
-        },
-      ]),
-      // Distinct deployed model names
-      Message.aggregate([{ $match: { model: { $ne: null } } }, { $group: { _id: "$model" } }]),
-      // MCP tool call content (30d)
-      Message.aggregate([
+  // --- MCP per-tool per-domain & unique users + tool call latency ---
+  const [mcpByToolDomainAgg, mcpUniqueByToolAgg, toolLatencyAgg] = await Promise.all([
+    Message.aggregate(
+      [
         {
           $match: {
             createdAt: { $gte: thirtyDaysAgo },
@@ -1442,785 +1998,226 @@ export async function updateAdvancedMetrics(): Promise<void> {
             },
           },
         },
-        {
-          $facet: {
-            totalToolCalls: [{ $count: "count" }],
-            mcpTotal: [{ $match: { toolName: { $regex: "_mcp_" } } }, { $count: "count" }],
-            mcpByTool: [
-              { $match: { toolName: { $regex: "_mcp_" } } },
-              { $group: { _id: "$toolName", count: { $sum: 1 } } },
-            ],
-            mcpUniqueUsers: [
-              { $match: { toolName: { $regex: "_mcp_" } } },
-              { $group: { _id: "$user" } },
-              { $count: "count" },
-            ],
-            webSearchTotal: [{ $match: { toolName: "web_search" } }, { $count: "count" }],
-            webSearchUniqueUsers: [
-              { $match: { toolName: "web_search" } },
-              { $group: { _id: "$user" } },
-              { $count: "count" },
-            ],
-          },
-        },
-      ]),
-      // Web search tool usage (all time). `web_search` invocations are
-      // recorded as message content parts, so this scans the (large,
-      // unbounded-by-date) messages collection; `allowDiskUse` keeps the
-      // $unwind off the wire memory limit. Runs in parallel with the 30d
-      // aggregation above rather than adding a serial round trip.
-      Message.aggregate(
-        [
-          { $match: { "content.type": "tool_call" } },
-          { $unwind: "$content" },
-          { $match: { "content.type": "tool_call" } },
-          {
-            $addFields: {
-              toolName: {
-                $ifNull: ["$content.tool_call.name", { $ifNull: ["$content.tool_call.function.name", "unknown"] }],
-              },
-            },
-          },
-          { $match: { toolName: "web_search" } },
-          {
-            $facet: {
-              total: [{ $count: "count" }],
-              uniqueUsers: [{ $group: { _id: "$user" } }, { $count: "count" }],
-            },
-          },
-        ],
-        { allowDiskUse: true },
-      ),
-    ]);
-
-    __mark("Feedback Percentage + Net Satisfaction by Model / Agent (30 days)");
-
-    // --- Feedback Percentage + Net Satisfaction by Model / Agent (30 days) ---
-    advancedGauges.feedbackThumbsUpPercentByModel30d.reset();
-    advancedGauges.feedbackThumbsDownPercentByModel30d.reset();
-    advancedGauges.feedbackThumbsUpPercentByAgent30d.reset();
-    advancedGauges.feedbackThumbsDownPercentByAgent30d.reset();
-    advancedGauges.netSatisfactionByModel30d.reset();
-    advancedGauges.netSatisfactionByAgent30d.reset();
-
-    let totalAssistantMessages30d = 0;
-    let totalFeedbackMessages30d = 0;
-
-    for (const result of feedbackByModel30dAgg) {
-      const id: string = result._id;
-      const total: number = result.total;
-      if (total === 0) {
-        continue;
-      }
-
-      totalAssistantMessages30d += total;
-      totalFeedbackMessages30d += result.thumbsUp + result.thumbsDown;
-
-      const upPct = toPercent(result.thumbsUp, total);
-      const downPct = toPercent(result.thumbsDown, total);
-      const netSatisfaction = toPercent(result.thumbsUp - result.thumbsDown, total);
-
-      const entityType = id.split("_")[0];
-      switch (entityType) {
-        case "agent": {
-          const displayName = agentMap.get(id) || id;
-          advancedGauges.feedbackThumbsUpPercentByAgent30d.set({ agent: displayName }, upPct);
-          advancedGauges.feedbackThumbsDownPercentByAgent30d.set({ agent: displayName }, downPct);
-          advancedGauges.netSatisfactionByAgent30d.set({ agent: displayName }, netSatisfaction);
-          break;
-        }
-        case "assistant":
-          // add for future assistant metrics
-          break;
-        // had to be defaults as model have different naming conventions and we want to capture all models even if they don't follow a strict pattern
-        default:
-          advancedGauges.feedbackThumbsUpPercentByModel30d.set({ model: id }, upPct);
-          advancedGauges.feedbackThumbsDownPercentByModel30d.set({ model: id }, downPct);
-          advancedGauges.netSatisfactionByModel30d.set({ model: id }, netSatisfaction);
-          break;
-      }
-    }
-
-    // Feedback engagement rate: % of assistant messages that received any feedback
-    advancedGauges.feedbackEngagementRate30d.set(toPercent(totalFeedbackMessages30d, totalAssistantMessages30d));
-
-    __mark("Distinct Deployed Model Names");
-
-    // --- Distinct Deployed Model Names ---
-    const filteredDistinctModels = distinctModelsAgg.filter((doc: { _id: string }) => {
-      const id: string = doc._id;
-      return !id.startsWith("agent_") && !id.startsWith("assistant_");
-    });
-    advancedGauges.deployedModelNamesCount.set(filteredDistinctModels.length);
-
-    __mark("MCP Utilization Metrics (30 days)");
-
-    // --- MCP Utilization Metrics (30 days) ---
-    const totalToolCalls30d = toolCallContentAgg[0]?.totalToolCalls[0]?.count || 0;
-    const mcpTotal = toolCallContentAgg[0]?.mcpTotal[0]?.count || 0;
-    const mcpByTool = toolCallContentAgg[0]?.mcpByTool || [];
-    const mcpUsers = toolCallContentAgg[0]?.mcpUniqueUsers[0]?.count || 0;
-
-    advancedGauges.mcpToolCallCount30d.set(mcpTotal);
-
-    advancedGauges.mcpToolCallCountByTool30d.reset();
-    for (const result of mcpByTool) {
-      advancedGauges.mcpToolCallCountByTool30d.set({ toolId: result._id }, result.count);
-    }
-
-    advancedGauges.mcpUniqueUserCount30d.set(mcpUsers);
-    advancedGauges.mcpUtilizationPercent30d.set(toPercent(mcpTotal, totalToolCalls30d));
-
-    __mark("Web Search Usage Metrics");
-
-    // --- Web Search Usage Metrics ---
-    // 30d stats ride the shared toolCallContentAgg $facet (no extra scan);
-    // all-time stats come from the dedicated aggregation added to the same
-    // parallel batch. Both use the same branch shape (total + uniqueUsers),
-    // so a single helper maps them.
-    const webSearch30d = extractWebSearchStats([
-      {
-        total: toolCallContentAgg[0]?.webSearchTotal,
-        uniqueUsers: toolCallContentAgg[0]?.webSearchUniqueUsers,
-      },
-    ]);
-    advancedGauges.webSearchCallCount30d.set(webSearch30d.total);
-    advancedGauges.webSearchUniqueUsers30d.set(webSearch30d.uniqueUsers);
-
-    const webSearchAllTime = extractWebSearchStats(webSearchAllTimeAgg);
-    advancedGauges.webSearchCallCount.set(webSearchAllTime.total);
-    advancedGauges.webSearchUniqueUsers.set(webSearchAllTime.uniqueUsers);
-
-    // ============================================================
-    // === Extended metrics (Activity, Quality, Cost, Agents...) ===
-    // ============================================================
-
-    __mark("Activity & engagement (parallel)");
-
-    // --- Activity & engagement (parallel) ---
-    const [
-      msg24h,
-      msg7d,
-      msg30d,
-      msgByHourAgg,
-      msgByWeekdayAgg,
-      newUsers30dCount,
-      newConv24h,
-      newConv7d,
-      newConv30d,
-      registered7dPlus,
-      registered30dPlus,
-      powerUserAgg,
-    ] = await Promise.all([
-      Message.countDocuments({ createdAt: { $gte: oneDayAgo } }),
-      Message.countDocuments({ createdAt: { $gte: sevenDaysAgo } }),
-      Message.countDocuments({ createdAt: { $gte: thirtyDaysAgo } }),
-      Message.aggregate([
-        { $match: { createdAt: { $gte: thirtyDaysAgo } } },
-        { $group: { _id: { $hour: "$createdAt" }, count: { $sum: 1 } } },
-      ]),
-      Message.aggregate([
-        { $match: { createdAt: { $gte: thirtyDaysAgo } } },
-        { $group: { _id: { $dayOfWeek: "$createdAt" }, count: { $sum: 1 } } },
-      ]),
-      User.countDocuments({ createdAt: { $gte: thirtyDaysAgo } }),
-      Conversation.countDocuments({ createdAt: { $gte: oneDayAgo } }),
-      Conversation.countDocuments({ createdAt: { $gte: sevenDaysAgo } }),
-      Conversation.countDocuments({ createdAt: { $gte: thirtyDaysAgo } }),
-      User.countDocuments({ createdAt: { $lte: sevenDaysAgo } }),
-      User.countDocuments({ createdAt: { $lte: thirtyDaysAgo } }),
-      Message.aggregate([
-        { $match: { createdAt: { $gte: thirtyDaysAgo } } },
-        { $group: { _id: "$user", msgCount: { $sum: 1 } } },
-        {
-          $bucket: {
-            groupBy: "$msgCount",
-            boundaries: [1, 10, 50, Number.MAX_SAFE_INTEGER],
-            default: "other",
-            output: { count: { $sum: 1 } },
-          },
-        },
-      ]),
-    ]);
-
-    advancedGauges.messagesTotal24h.set(msg24h);
-    advancedGauges.messagesTotal7d.set(msg7d);
-    advancedGauges.messagesTotal30d.set(msg30d);
-    advancedGauges.newUsers30d.set(newUsers30dCount);
-    advancedGauges.newConversations24h.set(newConv24h);
-    advancedGauges.newConversations7d.set(newConv7d);
-    advancedGauges.newConversations30d.set(newConv30d);
-
-    advancedGauges.messagesByHourOfDay.reset();
-    for (let h = 0; h < 24; h++) {
-      advancedGauges.messagesByHourOfDay.set({ hour: String(h) }, 0);
-    }
-    for (const row of msgByHourAgg) {
-      advancedGauges.messagesByHourOfDay.set({ hour: String(row._id) }, row.count);
-    }
-
-    advancedGauges.messagesByWeekday.reset();
-    for (let w = 1; w <= 7; w++) {
-      advancedGauges.messagesByWeekday.set({ weekday: String(w) }, 0);
-    }
-    for (const row of msgByWeekdayAgg) {
-      advancedGauges.messagesByWeekday.set({ weekday: String(row._id) }, row.count);
-    }
-
-    // Retention: % registered N days ago who were active in the last N days
-    advancedGauges.userRetentionD7Percent.set(toPercent(uniqueUsers7d.length, registered7dPlus));
-    advancedGauges.userRetentionD30Percent.set(toPercent(uniqueUsers30d.length, registered30dPlus));
-
-    // Avg messages per active user in 30d
-    advancedGauges.avgMessagesPerUser30d.set(uniqueUsers30d.length > 0 ? msg30d / uniqueUsers30d.length : 0);
-
-    // Power user tier buckets
-    advancedGauges.powerUsersCount30d.reset();
-    const tierLabels: Record<string, string> = {
-      "1": "light",
-      "10": "medium",
-      "50": "heavy",
-    };
-    for (const row of powerUserAgg) {
-      const tier = tierLabels[String(row._id)] || "other";
-      advancedGauges.powerUsersCount30d.set({ tier }, row.count);
-    }
-
-    __mark("Conversation quality (parallel)");
-
-    // --- Conversation quality (parallel) ---
-    const [convLengthPercAgg, convDurationAgg, unfinishedCount, errorByModelAgg, err30dCount] = await Promise.all([
-      Conversation.aggregate([
-        { $project: { msgCount: { $size: { $ifNull: ["$messages", []] } } } },
+        { $match: { toolName: { $regex: "_mcp_" } } },
         {
           $group: {
-            _id: null,
-            p: {
-              $percentile: {
-                p: [0.5, 0.9, 0.95],
-                input: "$msgCount",
-                method: "approximate",
-              },
-            },
-          },
-        } as PipelineStage.Group, // MongoDB supports $percentile; Mongoose 8's group type omits it.
-      ]).catch(() => [] as Array<{ p: number[] }>),
-      Message.aggregate([
-        {
-          $group: {
-            _id: "$conversationId",
-            firstAt: { $min: "$createdAt" },
-            lastAt: { $max: "$createdAt" },
-          },
-        },
-        {
-          $project: {
-            durationSec: {
-              $divide: [{ $subtract: ["$lastAt", "$firstAt"] }, 1000],
-            },
-          },
-        },
-        { $group: { _id: null, avg: { $avg: "$durationSec" } } },
-      ]),
-      Message.countDocuments({ unfinished: true }),
-      Message.aggregate([
-        {
-          $match: {
-            model: { $ne: null },
-            createdAt: { $gte: thirtyDaysAgo },
-          },
-        },
-        {
-          $group: {
-            _id: "$model",
-            total: { $sum: 1 },
-            errors: {
-              $sum: { $cond: [{ $eq: ["$error", true] }, 1, 0] },
-            },
-          },
-        },
-      ]),
-      Message.countDocuments({
-        error: true,
-        createdAt: { $gte: thirtyDaysAgo },
-      }),
-    ]);
-
-    const convPerc = convLengthPercAgg[0]?.p as number[] | undefined;
-    advancedGauges.conversationLengthP50.set(convPerc?.[0] || 0);
-    advancedGauges.conversationLengthP90.set(convPerc?.[1] || 0);
-    advancedGauges.conversationLengthP95.set(convPerc?.[2] || 0);
-    advancedGauges.conversationDurationSecondsAvg.set(convDurationAgg[0]?.avg || 0);
-    advancedGauges.conversationUnfinishedCount.set(unfinishedCount);
-
-    advancedGauges.messageErrorRateByModel.reset();
-    for (const row of errorByModelAgg) {
-      advancedGauges.messageErrorRateByModel.set({ model: row._id }, toPercent(row.errors, row.total));
-    }
-    advancedGauges.messageErrorRate30d.set(toPercent(err30dCount, msg30d));
-
-    __mark("Cost: total per window + cost/conversation + per-domain/user/agent");
-
-    // --- Cost: total per window + cost/conversation + per-domain/user/agent ---
-    const costPipelineProject = [
-      { $match: { model: { $nin: [null, "unknown", "UNKNOWN"] } } },
-      {
-        $project: {
-          user: 1,
-          conversationId: 1,
-          createdAt: 1,
-          model: 1,
-          tokenType: { $ifNull: ["$tokenType", "unknown"] },
-          rawAmount: 1,
-          tokenValue: {
-            $cond: {
-              if: { $ifNull: ["$tokenValue", false] },
-              then: "$tokenValue",
-              else: {
-                $multiply: [{ $abs: "$rawAmount" }, { $ifNull: ["$rate", 1] }],
-              },
-            },
-          },
-        },
-      },
-      { $addFields: { costUSD: { $divide: [{ $abs: "$tokenValue" }, 1e6] } } },
-    ];
-
-    const [costCombinedAgg, costByAgentAgg, totalConvCount] = await Promise.all([
-      // Reuse the eagerly-kicked Transactions $facet started after user-map
-      // load — already awaited in the Token-usage section above. This await
-      // returns immediately because the promise is already resolved.
-      costCombinedAggPromise,
-      // Kept separate from the eager $facet because it's small after we
-      // pre-load the conversation->agent map: just group transactions by
-      // conversationId for the conversations we know belong to an agent.
-      Transaction.aggregate(
-        [
-          ...costPipelineProject,
-          {
-            $match: {
-              conversationId: {
-                $in: Array.from(convIdToAgentId.keys()),
-              },
-            },
-          },
-          {
-            $group: {
-              _id: "$conversationId",
-              cost: { $sum: "$costUSD" },
-            },
-          },
-        ],
-        { allowDiskUse: true },
-      ),
-      Conversation.countDocuments({}),
-    ]);
-
-    const costByWindowAgg = costCombinedAgg[0];
-    const costByDomainUserAgg = costCombinedAgg[0]?.byUser || [];
-    const tokensByModelTypeAgg = costCombinedAgg[0]?.byModelType || [];
-
-    advancedGauges.transactionCost24h.set(costByWindowAgg?.c24h[0]?.total || 0);
-    advancedGauges.transactionCost7d.set(costByWindowAgg?.c7d[0]?.total || 0);
-    advancedGauges.transactionCost30d.set(costByWindowAgg?.c30d[0]?.total || 0);
-
-    advancedGauges.transactionCostByEmailDomain.reset();
-    const costByDomainMap: Map<string, number> = new Map();
-    for (const row of costByDomainUserAgg) {
-      const email = userIdToEmail.get(String(row._id)) || "unknown";
-      const domain = extractEmailDomain(email);
-      costByDomainMap.set(domain, (costByDomainMap.get(domain) || 0) + row.cost);
-    }
-    for (const [email_domain, cost] of costByDomainMap.entries()) {
-      advancedGauges.transactionCostByEmailDomain.set({ email_domain }, cost);
-    }
-
-    // Current balance (raw tokenCredits) summed per user email domain. Reuses
-    // the in-JS userIdToEmail join instead of a $lookup against `users`. The
-    // balances collection is small (one doc per user), so a lean read is cheap.
-    const balanceDocs = await Balance.find({}, { user: 1, tokenCredits: 1 }).lean();
-    advancedGauges.balanceCreditsByEmailDomain.reset();
-    for (const { domain, credits } of sumCreditsByEmailDomain(balanceDocs, userIdToEmail)) {
-      advancedGauges.balanceCreditsByEmailDomain.set({ email_domain: domain }, credits);
-    }
-    __mark("Balance Metrics");
-
-    // Tokens per message + prompt/completion ratio per model
-    const tokensByModelTotal: Map<string, number> = new Map();
-    const tokensByModelType: Map<string, Record<string, number>> = new Map();
-    const convsByModel: Map<string, number> = new Map();
-    for (const row of tokensByModelTypeAgg) {
-      const m: string = row.model;
-      tokensByModelTotal.set(m, (tokensByModelTotal.get(m) || 0) + row.tokens);
-      const byType = tokensByModelType.get(m) || {};
-      byType[row.tokenType] = (byType[row.tokenType] || 0) + row.tokens;
-      tokensByModelType.set(m, byType);
-      convsByModel.set(m, Math.max(convsByModel.get(m) || 0, row.convs));
-    }
-    advancedGauges.transactionTokenAvgPerMessageByModel.reset();
-    advancedGauges.transactionPromptCompletionRatioByModel.reset();
-    for (const [m, total] of tokensByModelTotal.entries()) {
-      const convs = convsByModel.get(m) || 0;
-      advancedGauges.transactionTokenAvgPerMessageByModel.set({ model: m }, convs > 0 ? total / convs : 0);
-      const byType = tokensByModelType.get(m) || {};
-      const prompt = byType.prompt || 0;
-      const completion = byType.completion || 0;
-      advancedGauges.transactionPromptCompletionRatioByModel.set({ model: m }, prompt > 0 ? completion / prompt : 0);
-    }
-
-    advancedGauges.transactionCostByAgent.reset();
-    const costByAgentMap: Map<string, number> = new Map();
-    for (const row of costByAgentAgg) {
-      const convId: string = String(row._id);
-      const agentId = convIdToAgentId.get(convId);
-      if (!agentId) {
-        continue;
-      }
-      costByAgentMap.set(agentId, (costByAgentMap.get(agentId) || 0) + row.cost);
-    }
-    for (const [agentId, cost] of costByAgentMap.entries()) {
-      const displayName = agentMap.get(agentId) || agentId;
-      advancedGauges.transactionCostByAgent.set({ agent: displayName }, cost);
-    }
-    advancedGauges.costPerConversationAvg.set(totalConvCount > 0 ? totalCost / totalConvCount : 0);
-
-    __mark("Agents: unique users, last used, avg messages per use, creation by domain");
-
-    // --- Agents: unique users, last used, avg messages per use, creation by domain ---
-    // Single $facet over messages matching agent models so the (potentially huge)
-    // Message collection is scanned only once instead of 4 separate times.
-    const [agentFacetAgg, agentAuthorDocs] = await Promise.all([
-      Message.aggregate(
-        [
-          { $match: { model: { $regex: /^agent_/ } } },
-          {
-            $facet: {
-              uniqueUsersAll: [
-                { $group: { _id: { model: "$model", user: "$user" } } },
-                { $group: { _id: "$_id.model", users: { $sum: 1 } } },
-              ],
-              uniqueUsers30d: [
-                { $match: { createdAt: { $gte: thirtyDaysAgo } } },
-                { $group: { _id: { model: "$model", user: "$user" } } },
-                { $group: { _id: "$_id.model", users: { $sum: 1 } } },
-              ],
-              lastUsed: [{ $group: { _id: "$model", last: { $max: "$createdAt" } } }],
-              msgsPerConv: [
-                {
-                  $group: {
-                    _id: { model: "$model", conv: "$conversationId" },
-                    msgs: { $sum: 1 },
-                  },
-                },
-                { $group: { _id: "$_id.model", avgMsgs: { $avg: "$msgs" } } },
-              ],
-            },
-          },
-        ],
-        { allowDiskUse: true },
-      ),
-      Agent.find({}, { author: 1 }).lean(),
-    ]);
-
-    const agentFacet = agentFacetAgg[0] || {
-      uniqueUsersAll: [],
-      uniqueUsers30d: [],
-      lastUsed: [],
-      msgsPerConv: [],
-    };
-    const agentUniqueUsersAllAgg = agentFacet.uniqueUsersAll;
-    const agentUniqueUsers30dAgg = agentFacet.uniqueUsers30d;
-    const agentLastUsedAgg = agentFacet.lastUsed;
-    const agentMsgsPerConvAgg = agentFacet.msgsPerConv;
-
-    advancedGauges.agentUniqueUsersCount.reset();
-    for (const row of agentUniqueUsersAllAgg) {
-      const name = agentMap.get(row._id);
-      if (!name) {
-        continue;
-      }
-      advancedGauges.agentUniqueUsersCount.set({ agent: name }, row.users);
-    }
-    advancedGauges.agentUniqueUsers30d.reset();
-    for (const row of agentUniqueUsers30dAgg) {
-      const name = agentMap.get(row._id);
-      if (!name) {
-        continue;
-      }
-      advancedGauges.agentUniqueUsers30d.set({ agent: name }, row.users);
-    }
-    advancedGauges.agentLastUsedAgeSeconds.reset();
-    for (const row of agentLastUsedAgg) {
-      const name = agentMap.get(row._id);
-      if (!name) {
-        continue;
-      }
-      const ageSec = (now.getTime() - new Date(row.last).getTime()) / 1000;
-      advancedGauges.agentLastUsedAgeSeconds.set({ agent: name }, ageSec);
-    }
-    advancedGauges.agentAvgMessagesPerUse.reset();
-    for (const row of agentMsgsPerConvAgg) {
-      const name = agentMap.get(row._id);
-      if (!name) {
-        continue;
-      }
-      advancedGauges.agentAvgMessagesPerUse.set({ agent: name }, row.avgMsgs);
-    }
-    advancedGauges.agentCreationCountByDomain.reset();
-    const agentByDomainMap: Map<string, number> = new Map();
-    for (const a of agentAuthorDocs) {
-      const email = userIdToEmail.get(String(a.author)) || "unknown";
-      const domain = extractEmailDomain(email);
-      agentByDomainMap.set(domain, (agentByDomainMap.get(domain) || 0) + 1);
-    }
-    for (const [email_domain, count] of agentByDomainMap.entries()) {
-      advancedGauges.agentCreationCountByDomain.set({ email_domain }, count);
-    }
-
-    __mark("MCP per-tool per-domain & unique users + tool call latency");
-
-    // --- MCP per-tool per-domain & unique users + tool call latency ---
-    const [mcpByToolDomainAgg, mcpUniqueByToolAgg, toolLatencyAgg] = await Promise.all([
-      Message.aggregate(
-        [
-          {
-            $match: {
-              createdAt: { $gte: thirtyDaysAgo },
-              "content.type": "tool_call",
-            },
-          },
-          { $unwind: "$content" },
-          { $match: { "content.type": "tool_call" } },
-          {
-            $addFields: {
-              toolName: {
-                $ifNull: ["$content.tool_call.name", { $ifNull: ["$content.tool_call.function.name", "unknown"] }],
-              },
-            },
-          },
-          { $match: { toolName: { $regex: "_mcp_" } } },
-          {
-            $group: {
-              _id: { toolId: "$toolName", user: "$user" },
-              count: { $sum: 1 },
-            },
-          },
-        ],
-        { allowDiskUse: true },
-      ),
-      Message.aggregate(
-        [
-          {
-            $match: {
-              createdAt: { $gte: thirtyDaysAgo },
-              "content.type": "tool_call",
-            },
-          },
-          { $unwind: "$content" },
-          { $match: { "content.type": "tool_call" } },
-          {
-            $addFields: {
-              toolName: {
-                $ifNull: ["$content.tool_call.name", { $ifNull: ["$content.tool_call.function.name", "unknown"] }],
-              },
-            },
-          },
-          { $match: { toolName: { $regex: "_mcp_" } } },
-          { $group: { _id: { tool: "$toolName", user: "$user" } } },
-          { $group: { _id: "$_id.tool", users: { $sum: 1 } } },
-        ],
-        { allowDiskUse: true },
-      ),
-      ToolCall.aggregate([
-        {
-          $project: {
-            toolId: 1,
-            latencyMs: { $subtract: ["$updatedAt", "$createdAt"] },
-          },
-        },
-        {
-          $group: {
-            _id: "$toolId",
-            avgLatencyMs: { $avg: "$latencyMs" },
-          },
-        },
-      ]),
-    ]);
-
-    advancedGauges.mcpToolCallByUserDomain30d.reset();
-    const mcpDomainAcc: Map<string, number> = new Map();
-    for (const row of mcpByToolDomainAgg) {
-      const toolId: string = row._id?.toolId || "unknown";
-      const email = userIdToEmail.get(String(row._id?.user)) || "unknown";
-      const email_domain = extractEmailDomain(email);
-      const key = `${toolId}\u0000${email_domain}`;
-      mcpDomainAcc.set(key, (mcpDomainAcc.get(key) || 0) + row.count);
-    }
-    for (const [key, count] of mcpDomainAcc.entries()) {
-      const [toolId = "unknown", email_domain = "unknown"] = key.split("\u0000");
-      advancedGauges.mcpToolCallByUserDomain30d.set({ toolId, email_domain }, count);
-    }
-    advancedGauges.mcpUniqueUsersByTool30d.reset();
-    for (const row of mcpUniqueByToolAgg) {
-      advancedGauges.mcpUniqueUsersByTool30d.set({ toolId: row._id }, row.users);
-    }
-    advancedGauges.toolCallAvgLatencySeconds.reset();
-    for (const row of toolLatencyAgg) {
-      const ms: number = row.avgLatencyMs || 0;
-      advancedGauges.toolCallAvgLatencySeconds.set({ toolId: row._id || "unknown" }, ms / 1000);
-    }
-
-    __mark("Files: by type, by domain, recent uploads, size percentiles");
-
-    // --- Files: by type, by domain, recent uploads, size percentiles ---
-    const [fileTypeAgg, fileByDomainAgg, fileUploads24h, fileUploads7d, fileSizePercAgg] = await Promise.all([
-      File.aggregate([{ $group: { _id: "$type", count: { $sum: 1 } } }]),
-      File.aggregate([{ $group: { _id: "$user", totalBytes: { $sum: "$bytes" } } }], { allowDiskUse: true }),
-      File.countDocuments({ createdAt: { $gte: oneDayAgo } }),
-      File.countDocuments({ createdAt: { $gte: sevenDaysAgo } }),
-      File.aggregate([
-        {
-          $group: {
-            _id: null,
-            p: {
-              $percentile: {
-                p: [0.5, 0.95],
-                input: "$bytes",
-                method: "approximate",
-              },
-            },
-          },
-        } as PipelineStage.Group,
-      ]).catch(() => [] as Array<{ p: number[] }>),
-    ]);
-
-    advancedGauges.fileCountByType.reset();
-    for (const row of fileTypeAgg) {
-      advancedGauges.fileCountByType.set({ type: row._id || "unknown" }, row.count);
-    }
-    advancedGauges.fileBytesByUserDomain.reset();
-    const fileBytesByDomainMap: Map<string, number> = new Map();
-    for (const row of fileByDomainAgg) {
-      const email = userIdToEmail.get(String(row._id)) || "unknown";
-      const domain = extractEmailDomain(email);
-      fileBytesByDomainMap.set(domain, (fileBytesByDomainMap.get(domain) || 0) + row.totalBytes);
-    }
-    for (const [email_domain, bytes] of fileBytesByDomainMap.entries()) {
-      advancedGauges.fileBytesByUserDomain.set({ email_domain }, bytes);
-    }
-    advancedGauges.fileUploadCount24h.set(fileUploads24h);
-    advancedGauges.fileUploadCount7d.set(fileUploads7d);
-    const fileSizeP = fileSizePercAgg[0]?.p as number[] | undefined;
-    advancedGauges.fileSizeP50.set(fileSizeP?.[0] || 0);
-    advancedGauges.fileSizeP95.set(fileSizeP?.[1] || 0);
-
-    __mark("Feedback extensions: by tag-only and by domain (30d)");
-
-    // --- Feedback extensions: by tag-only and by domain (30d) ---
-    const [feedbackByTagOnlyAgg, feedbackByDomain30dAgg] = await Promise.all([
-      Message.aggregate([
-        { $match: { "feedback.rating": { $in: ["thumbsUp", "thumbsDown"] } } },
-        {
-          $group: {
-            _id: {
-              tag: { $ifNull: ["$feedback.tag", "no_tag"] },
-              rating: "$feedback.rating",
-            },
+            _id: { toolId: "$toolName", user: "$user" },
             count: { $sum: 1 },
           },
         },
-      ]),
-      Message.aggregate(
-        [
-          {
-            $match: {
-              createdAt: { $gte: thirtyDaysAgo },
-              "feedback.rating": { $in: ["thumbsUp", "thumbsDown"] },
-            },
-          },
-          {
-            $group: {
-              _id: { user: "$user", rating: "$feedback.rating" },
-              count: { $sum: 1 },
-            },
-          },
-        ],
-        { allowDiskUse: true },
-      ),
-    ]);
-
-    advancedGauges.feedbackCountByTag.reset();
-    for (const row of feedbackByTagOnlyAgg) {
-      advancedGauges.feedbackCountByTag.set(
+      ],
+      { allowDiskUse: true },
+    ),
+    Message.aggregate(
+      [
         {
-          tag: row._id?.tag || "no_tag",
-          rating: row._id?.rating || "unknown",
+          $match: {
+            createdAt: { $gte: thirtyDaysAgo },
+            "content.type": "tool_call",
+          },
         },
-        row.count,
-      );
-    }
-    advancedGauges.feedbackCountByDomain30d.reset();
-    const feedbackDomainAcc: Map<string, number> = new Map();
-    for (const row of feedbackByDomain30dAgg) {
-      const email = userIdToEmail.get(String(row._id?.user)) || "unknown";
-      const rating: string = row._id?.rating || "unknown";
-      const domain = extractEmailDomain(email);
-      const key = `${domain}\u0000${rating}`;
-      feedbackDomainAcc.set(key, (feedbackDomainAcc.get(key) || 0) + row.count);
-    }
-    for (const [key, count] of feedbackDomainAcc.entries()) {
-      const [email_domain = "unknown", rating = "unknown"] = key.split("\u0000");
-      advancedGauges.feedbackCountByDomain30d.set({ email_domain, rating }, count);
-    }
+        { $unwind: "$content" },
+        { $match: { "content.type": "tool_call" } },
+        {
+          $addFields: {
+            toolName: {
+              $ifNull: ["$content.tool_call.name", { $ifNull: ["$content.tool_call.function.name", "unknown"] }],
+            },
+          },
+        },
+        { $match: { toolName: { $regex: "_mcp_" } } },
+        { $group: { _id: { tool: "$toolName", user: "$user" } } },
+        { $group: { _id: "$_id.tool", users: { $sum: 1 } } },
+      ],
+      { allowDiskUse: true },
+    ),
+    ToolCall.aggregate([
+      {
+        $project: {
+          toolId: 1,
+          latencyMs: { $subtract: ["$updatedAt", "$createdAt"] },
+        },
+      },
+      {
+        $group: {
+          _id: "$toolId",
+          avgLatencyMs: { $avg: "$latencyMs" },
+        },
+      },
+    ]),
+  ]);
 
-    __mark("Sessions & auth");
+  advancedGauges.mcpToolCallByUserDomain30d.reset();
+  const mcpDomainAcc: Map<string, number> = new Map();
+  for (const row of mcpByToolDomainAgg) {
+    const toolId: string = row._id?.toolId || "unknown";
+    const email = userIdToEmail.get(String(row._id?.user)) || "unknown";
+    const email_domain = extractEmailDomain(email);
+    const key = `${toolId}\u0000${email_domain}`;
+    mcpDomainAcc.set(key, (mcpDomainAcc.get(key) || 0) + row.count);
+  }
+  for (const [key, count] of mcpDomainAcc.entries()) {
+    const [toolId = "unknown", email_domain = "unknown"] = key.split("\u0000");
+    advancedGauges.mcpToolCallByUserDomain30d.set({ toolId, email_domain }, count);
+  }
+  advancedGauges.mcpUniqueUsersByTool30d.reset();
+  for (const row of mcpUniqueByToolAgg) {
+    advancedGauges.mcpUniqueUsersByTool30d.set({ toolId: row._id }, row.users);
+  }
+  advancedGauges.toolCallAvgLatencySeconds.reset();
+  for (const row of toolLatencyAgg) {
+    const ms: number = row.avgLatencyMs || 0;
+    advancedGauges.toolCallAvgLatencySeconds.set({ toolId: row._id || "unknown" }, ms / 1000);
+  }
 
-    // --- Sessions & auth ---
-    const [sessionActive, sessionExpired24h, verifiedCount, userRoleAgg] = await Promise.all([
-      Session.countDocuments({ expiration: { $gt: now } }),
-      Session.countDocuments({
-        expiration: { $gte: oneDayAgo, $lte: now },
-      }),
-      User.countDocuments({ emailVerified: true }),
-      User.aggregate([{ $group: { _id: "$role", count: { $sum: 1 } } }]),
-    ]);
-    advancedGauges.sessionActiveCount.set(sessionActive);
-    advancedGauges.sessionExpiredCount24h.set(sessionExpired24h);
-    advancedGauges.userEmailVerifiedPercent.set(toPercent(verifiedCount, totalUserCount));
-    advancedGauges.userCountByRole.reset();
-    for (const row of userRoleAgg) {
-      advancedGauges.userCountByRole.set({ role: row._id || "unknown" }, row.count);
-    }
+  __mark("Files: by type, by domain, recent uploads, size percentiles");
 
-    __mark("Prompts library, shared links, conversation tags");
+  // --- Files: by type, by domain, recent uploads, size percentiles ---
+  const [fileTypeAgg, fileByDomainAgg, fileUploads24h, fileUploads7d, fileSizePercAgg] = await Promise.all([
+    File.aggregate([{ $group: { _id: "$type", count: { $sum: 1 } } }]),
+    File.aggregate([{ $group: { _id: "$user", totalBytes: { $sum: "$bytes" } } }], { allowDiskUse: true }),
+    File.countDocuments({ createdAt: { $gte: oneDayAgo } }),
+    File.countDocuments({ createdAt: { $gte: sevenDaysAgo } }),
+    File.aggregate([
+      {
+        $group: {
+          _id: null,
+          p: {
+            $percentile: {
+              p: [0.5, 0.95],
+              input: "$bytes",
+              method: "approximate",
+            },
+          },
+        },
+      } as PipelineStage.Group,
+    ]).catch(() => [] as Array<{ p: number[] }>),
+  ]);
 
-    // --- Prompts library, shared links, conversation tags ---
-    const [promptGroupByCategoryAgg, sharedLinks24h, convTagUsageAgg] = await Promise.all([
-      PromptGroup.aggregate([{ $group: { _id: "$category", count: { $sum: 1 } } }]),
-      SharedLink.countDocuments({ createdAt: { $gte: oneDayAgo } }),
-      ConversationTag.aggregate([
+  advancedGauges.fileCountByType.reset();
+  for (const row of fileTypeAgg) {
+    advancedGauges.fileCountByType.set({ type: row._id || "unknown" }, row.count);
+  }
+  advancedGauges.fileBytesByUserDomain.reset();
+  const fileBytesByDomainMap: Map<string, number> = new Map();
+  for (const row of fileByDomainAgg) {
+    const email = userIdToEmail.get(String(row._id)) || "unknown";
+    const domain = extractEmailDomain(email);
+    fileBytesByDomainMap.set(domain, (fileBytesByDomainMap.get(domain) || 0) + row.totalBytes);
+  }
+  for (const [email_domain, bytes] of fileBytesByDomainMap.entries()) {
+    advancedGauges.fileBytesByUserDomain.set({ email_domain }, bytes);
+  }
+  advancedGauges.fileUploadCount24h.set(fileUploads24h);
+  advancedGauges.fileUploadCount7d.set(fileUploads7d);
+  const fileSizeP = fileSizePercAgg[0]?.p as number[] | undefined;
+  advancedGauges.fileSizeP50.set(fileSizeP?.[0] || 0);
+  advancedGauges.fileSizeP95.set(fileSizeP?.[1] || 0);
+
+  __mark("Feedback extensions: by tag-only and by domain (30d)");
+
+  // --- Feedback extensions: by tag-only and by domain (30d) ---
+  const [feedbackByTagOnlyAgg, feedbackByDomain30dAgg] = await Promise.all([
+    Message.aggregate([
+      { $match: { "feedback.rating": { $in: ["thumbsUp", "thumbsDown"] } } },
+      {
+        $group: {
+          _id: {
+            tag: { $ifNull: ["$feedback.tag", "no_tag"] },
+            rating: "$feedback.rating",
+          },
+          count: { $sum: 1 },
+        },
+      },
+    ]),
+    Message.aggregate(
+      [
+        {
+          $match: {
+            createdAt: { $gte: thirtyDaysAgo },
+            "feedback.rating": { $in: ["thumbsUp", "thumbsDown"] },
+          },
+        },
         {
           $group: {
-            _id: "$tag",
-            total: { $sum: { $ifNull: ["$count", 0] } },
+            _id: { user: "$user", rating: "$feedback.rating" },
+            count: { $sum: 1 },
           },
         },
-      ]),
-    ]);
-    advancedGauges.promptGroupCountByCategory.reset();
-    for (const row of promptGroupByCategoryAgg) {
-      advancedGauges.promptGroupCountByCategory.set({ category: row._id || "uncategorized" }, row.count);
-    }
-    advancedGauges.sharedLinkCount24h.set(sharedLinks24h);
-    advancedGauges.conversationTagUsageCount.reset();
-    for (const row of convTagUsageAgg) {
-      advancedGauges.conversationTagUsageCount.set({ tag: row._id || "untagged" }, row.total);
-    }
+      ],
+      { allowDiskUse: true },
+    ),
+  ]);
 
-    __mark("END");
-    // advanced scrape duration is reported via the [timing] log when
-    // LOG_TIMINGS=true; no per-cycle "updated" line by default.
-  } catch (error) {
-    log.error({ err: error }, "error updating advanced metrics");
+  advancedGauges.feedbackCountByTag.reset();
+  for (const row of feedbackByTagOnlyAgg) {
+    advancedGauges.feedbackCountByTag.set(
+      {
+        tag: row._id?.tag || "no_tag",
+        rating: row._id?.rating || "unknown",
+      },
+      row.count,
+    );
   }
+  advancedGauges.feedbackCountByDomain30d.reset();
+  const feedbackDomainAcc: Map<string, number> = new Map();
+  for (const row of feedbackByDomain30dAgg) {
+    const email = userIdToEmail.get(String(row._id?.user)) || "unknown";
+    const rating: string = row._id?.rating || "unknown";
+    const domain = extractEmailDomain(email);
+    const key = `${domain}\u0000${rating}`;
+    feedbackDomainAcc.set(key, (feedbackDomainAcc.get(key) || 0) + row.count);
+  }
+  for (const [key, count] of feedbackDomainAcc.entries()) {
+    const [email_domain = "unknown", rating = "unknown"] = key.split("\u0000");
+    advancedGauges.feedbackCountByDomain30d.set({ email_domain, rating }, count);
+  }
+
+  __mark("Sessions & auth");
+
+  // --- Sessions & auth ---
+  const [sessionActive, sessionExpired24h, verifiedCount, userRoleAgg] = await Promise.all([
+    Session.countDocuments({ expiration: { $gt: now } }),
+    Session.countDocuments({
+      expiration: { $gte: oneDayAgo, $lte: now },
+    }),
+    User.countDocuments({ emailVerified: true }),
+    User.aggregate([{ $group: { _id: "$role", count: { $sum: 1 } } }]),
+  ]);
+  advancedGauges.sessionActiveCount.set(sessionActive);
+  advancedGauges.sessionExpiredCount24h.set(sessionExpired24h);
+  advancedGauges.userEmailVerifiedPercent.set(toPercent(verifiedCount, totalUserCount));
+  advancedGauges.userCountByRole.reset();
+  for (const row of userRoleAgg) {
+    advancedGauges.userCountByRole.set({ role: row._id || "unknown" }, row.count);
+  }
+
+  __mark("Prompts library, shared links, conversation tags");
+
+  // --- Prompts library, shared links, conversation tags ---
+  const [promptGroupByCategoryAgg, sharedLinks24h, convTagUsageAgg] = await Promise.all([
+    PromptGroup.aggregate([{ $group: { _id: "$category", count: { $sum: 1 } } }]),
+    SharedLink.countDocuments({ createdAt: { $gte: oneDayAgo } }),
+    ConversationTag.aggregate([
+      {
+        $group: {
+          _id: "$tag",
+          total: { $sum: { $ifNull: ["$count", 0] } },
+        },
+      },
+    ]),
+  ]);
+  advancedGauges.promptGroupCountByCategory.reset();
+  for (const row of promptGroupByCategoryAgg) {
+    advancedGauges.promptGroupCountByCategory.set({ category: row._id || "uncategorized" }, row.count);
+  }
+  advancedGauges.sharedLinkCount24h.set(sharedLinks24h);
+  advancedGauges.conversationTagUsageCount.reset();
+  for (const row of convTagUsageAgg) {
+    advancedGauges.conversationTagUsageCount.set({ tag: row._id || "untagged" }, row.total);
+  }
+
+  __mark("END");
+  // advanced scrape duration is reported via the [timing] log when
+  // LOG_TIMINGS=true; no per-cycle "updated" line by default.
 }

@@ -226,10 +226,6 @@ export async function buildMetricsAuth(): Promise<RequestHandler> {
       const ip = clientIp(req);
       if (!ip || !ipMatches(ip, config.cidrs)) {
         logReject(req, "ip not in allowlist");
-        if (!hasTokenMethod) {
-          res.status(403).type("text/plain").send("Forbidden");
-          return;
-        }
         res.status(403).type("text/plain").send("Forbidden");
         return;
       }
