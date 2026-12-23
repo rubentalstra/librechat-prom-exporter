@@ -39,6 +39,22 @@ describe("loadConfig", () => {
     expect(cfg.ADVANCED_REFRESH_INTERVAL).toBe(60_000);
   });
 
+  it("defaults ALLTIME_REFRESH_INTERVAL to the advanced interval", () => {
+    const cfg = loadConfig({ ...baseEnv, ADVANCED_REFRESH_INTERVAL: "300000" });
+    expect(cfg.ALLTIME_REFRESH_INTERVAL).toBe(300_000);
+  });
+
+  it("respects a longer ALLTIME_REFRESH_INTERVAL and never goes below the advanced one", () => {
+    expect(
+      loadConfig({ ...baseEnv, ADVANCED_REFRESH_INTERVAL: "300000", ALLTIME_REFRESH_INTERVAL: "3600000" })
+        .ALLTIME_REFRESH_INTERVAL,
+    ).toBe(3_600_000);
+    expect(
+      loadConfig({ ...baseEnv, ADVANCED_REFRESH_INTERVAL: "300000", ALLTIME_REFRESH_INTERVAL: "60000" })
+        .ALLTIME_REFRESH_INTERVAL,
+    ).toBe(300_000);
+  });
+
   it("accepts boolean 'true' (case-insensitive)", () => {
     expect(loadConfig({ ...baseEnv, LOG_TIMINGS: "true" }).LOG_TIMINGS).toBe(true);
     expect(loadConfig({ ...baseEnv, LOG_TIMINGS: "TRUE" }).LOG_TIMINGS).toBe(true);
