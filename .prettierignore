@@ -14,6 +14,7 @@ pnpm-lock.yaml
 
 # Tooling
 .husky
+.claude
 
 # Docusaurus generated content
 website/.docusaurus

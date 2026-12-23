@@ -1,11 +1,12 @@
 import js from "@eslint/js";
+import { defineConfig } from "eslint/config";
 import importX from "eslint-plugin-import-x";
 import globals from "globals";
 import tseslint from "typescript-eslint";
 
-export default tseslint.config(
+export default defineConfig(
   {
-    ignores: ["node_modules/**", "dist/**", "coverage/**", "website/**", "*.config.mjs"],
+    ignores: ["node_modules/**", "dist/**", "coverage/**", "website/**", ".claude/**", "*.config.mjs"],
   },
   js.configs.recommended,
   ...tseslint.configs.recommended,
