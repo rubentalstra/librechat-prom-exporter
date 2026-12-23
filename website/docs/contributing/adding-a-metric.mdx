@@ -9,7 +9,7 @@ sidebar_position: 4
 The most common code contribution. Follow this playbook end-to-end and the PR review will be a few comments instead of a re-architecture.
 
 :::tip[Read Architecture first]
-This page assumes you've read [Architecture](./architecture) — especially the two-tier scrape model, the in-JS join pattern (`userIdToEmail` map), and the cardinality gates.
+This page assumes you've read [Architecture](./architecture) — especially the three scrape loops, the in-JS join pattern (`userIdToEmail` map), and the cardinality gates.
 :::
 
 ## 1. Decide the tier
@@ -32,15 +32,15 @@ Every label adds a series per unique value. The budget rules:
 | Bounded enums (`role`, `provider`, `tokenType`, `hour`, `weekday`) | ✅ always on                        | Effectively single-digit cardinality.                   |
 | Per-model / per-agent / per-tool                                   | ✅ always on                        | A LibreChat install rarely has more than a few hundred. |
 | Per-email-domain                                                   | ✅ always on                        | Bounded by company domains in your user base.           |
-| Per-user (`email`)                                                 | ❌ gated by `EMIT_PER_USER_METRICS` | Unbounded in user count.                                |
+| Per-user (`id`)                                                    | ❌ gated by `EMIT_PER_USER_METRICS` | Unbounded in user count.                                |
 | Per-message-ID / per-conversation-ID                               | ❌ never                            | Unbounded; would not fit in any Prometheus instance.    |
 
-If your metric needs an `email` label, you must:
+If your metric needs a per-user label, you must:
 
 1. Also emit the `_by_email_domain` variant (always on).
-2. Guard the per-user emission with `if (emitPerUser()) { ... }`.
+2. Put the per-user gauge in `cardinalityGauges` in `src/metrics/cardinalityMetrics.ts`, whose scrape is gated by `EMIT_PER_USER_METRICS`.
 
-See existing examples: `transactionCostByUser` / `transactionCostByEmailDomain` in `advancedMetrics.ts`.
+See existing examples: `transactionCostByUser` in `cardinalityMetrics.ts` and `transactionCostByEmailDomain` in `advancedMetrics.ts`.
 
 ## 3. Add the gauge declaration
 
@@ -162,7 +162,7 @@ Add a row (or section) to `website/docs/reference/metrics.mdx` describing the me
 
 ## 8. Add a changelog entry
 
-Open `website/blog/` and add to the most recent in-progress post (or create the next one if a release just shipped). Use a `### Metrics` heading with a bullet describing the new metric + why.
+Add a bullet under `## [Unreleased]` in [`CHANGELOG.md`](https://github.com/rubentalstra/librechat-prom-exporter/blob/main/CHANGELOG.md) naming the metric, its labels and what it measures.
 
 ## 9. Submit the PR
 

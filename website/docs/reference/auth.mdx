@@ -81,7 +81,7 @@ Alloy's `prometheus.scrape` component uses the same primitives (`basic_auth`, `a
 When running behind a reverse proxy (nginx, Caddy, Traefik, k8s Ingress, etc.), set `TRUST_PROXY` so the IP allowlist and rate limiter see real client IPs instead of the proxy:
 
 ```bash
-TRUST_PROXY=true                           # single trusted proxy
+TRUST_PROXY=10.0.0.5                       # single trusted proxy
 TRUST_PROXY=10.0.0.0/8,172.16.0.0/12       # CIDR list
 TRUST_PROXY=loopback                       # default
 ```

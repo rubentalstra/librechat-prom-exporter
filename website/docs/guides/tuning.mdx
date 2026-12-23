@@ -26,7 +26,7 @@ Going much lower than 10 s is usually wasted load — Prometheus typically scrap
 
 ## `EMIT_PER_USER_METRICS=true`
 
-Only enable on small / single-tenant deployments. Three metrics gain an `email` label and emit one Prometheus time series per user (**unbounded** growth). The corresponding `*_by_email_domain` variants stay enabled regardless and are bounded by company-domain count.
+Only enable on small / single-tenant deployments. It enables five metrics with an `id` label, each emitting at least one Prometheus time series per user (**unbounded** growth). The corresponding `*_by_email_domain` variants stay enabled regardless and are bounded by company-domain count.
 
 ## `TENANT_ID`
 
@@ -34,7 +34,7 @@ When set, installs schema-level mongoose hooks that inject `{ $match: { tenantId
 
 ## Reentrancy
 
-Each tier (basic / advanced) holds a per-tier "running" flag and **skips a tick if the previous one is still in flight**. You will see a warn log on each skipped tick (`basic scrape still running, skipping this tick`); these are informational, not errors.
+Each tier (basic / advanced / cardinality) holds a per-tier "running" flag and **skips a tick if the previous one is still in flight**. You will see a warn log on each skipped tick (`basic scrape still running, skipping this tick`); these are informational, not errors.
 
 Persistent skipping means the scrape budget is too tight — either:
 

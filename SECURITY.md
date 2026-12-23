@@ -2,12 +2,12 @@
 
 ## Supported Versions
 
-Use this section to tell people about which versions of LibreChat Prometheus Exporter are currently being supported with security updates.
+Security fixes are released for the latest minor version only. Older versions do not receive backports; upgrade to the latest release.
 
-| Version | Supported          |
-| ------- | ------------------ |
-| 0.7.x   | :white_check_mark: |
-| < 0.7.0 | :x:                |
+| Version | Supported |
+| ------- | --------- |
+| 0.10.x  | Yes       |
+| < 0.10  | No        |
 
 ## Reporting a Vulnerability
 
@@ -15,7 +15,8 @@ If you discover a security vulnerability in LibreChat Prometheus Exporter, pleas
 
 ### How to Report
 
-- **Email**: Please send an email to our security team at [security@rubentalstra.nl](mailto:security@rubentalstra.nl).
+- **GitHub**: Open a [private security advisory](https://github.com/rubentalstra/librechat-prom-exporter/security/advisories/new).
+- **Email**: Alternatively, send an email to our security team at [security@rubentalstra.nl](mailto:security@rubentalstra.nl).
 - **Subject**: Use the subject line `Security Vulnerability Report – LibreChat Prometheus Exporter`.
 - **Details**: Include a detailed description of the vulnerability, steps to reproduce the issue, the potential impact, and any suggestions for remediation if applicable.
 - **Confidentiality**: Do not publicly disclose any vulnerability until it has been addressed by our team.
