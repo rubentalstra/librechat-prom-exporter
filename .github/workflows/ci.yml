@@ -80,7 +80,7 @@ jobs:
       - name: Run ESLint (SARIF)
         run: |
           pnpm exec eslint . \
-            --format @microsoft/eslint-formatter-sarif \
+            --format ./node_modules/eslint-sarif-next/dist/index.js \
             --output-file eslint_results.sarif || [ $? -eq 1 ]
 
       - name: Run depcheck (informational)
