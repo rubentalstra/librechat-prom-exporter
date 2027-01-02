@@ -4,7 +4,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 
 import { Message, Transaction } from "../models/index.js";
 
-import { advancedGauges } from "./advancedMetrics.js";
+import { advancedGauges, resetAllTimeScheduleForTests } from "./advancedMetrics.js";
 import { updateAdvancedMetricsTimed, updateBasicMetricsTimed } from "./index.js";
 
 let mongod: MongoMemoryServer;
@@ -20,6 +20,8 @@ afterAll(async () => {
 });
 
 beforeEach(() => {
+  // Every scrape here should run the all-time queries too, as a first scrape does.
+  resetAllTimeScheduleForTests();
   advancedGauges.exporterScrapeErrorsTotal.reset();
   advancedGauges.exporterLastSuccessfulScrapeTimestamp.reset();
 });
@@ -39,17 +41,27 @@ async function hasSuccess(group: string): Promise<boolean> {
   return values.some((v) => v.labels.metric_group === group);
 }
 
+/** Makes the message queries each scrape depends on fail: counts (basic) or aggregations (advanced). */
+function failMessages(group: string) {
+  return group === "basic"
+    ? vi.spyOn(Message.collection, "countDocuments").mockRejectedValue(new Error("mongo down"))
+    : vi.spyOn(Message.collection, "aggregate").mockImplementation(() => {
+        throw new Error("mongo down");
+      });
+}
+
 describe.each([
   ["basic", updateBasicMetricsTimed],
   ["advanced", updateAdvancedMetricsTimed],
 ])("%s scrape health", (group, update) => {
   it("counts a failed scrape as an error, then recovers", async () => {
-    const spy = vi.spyOn(Message.collection, "countDocuments").mockRejectedValue(new Error("mongo down"));
+    const spy = failMessages(group);
     await expect(update()).resolves.toBeUndefined();
     expect(await errorCount(group)).toBe(1);
     expect(await hasSuccess(group)).toBe(false);
 
     spy.mockRestore();
+    resetAllTimeScheduleForTests();
     await update();
     expect(await errorCount(group)).toBe(1);
     expect(await hasSuccess(group)).toBe(true);
@@ -57,7 +69,8 @@ describe.each([
 });
 
 describe("shared transaction cost aggregation", () => {
-  const isCostFacet = (pipeline: unknown): boolean => JSON.stringify(pipeline).includes('"byModelUser"');
+  // The all-time transactions $facet, which carries every cost breakdown.
+  const isCostFacet = (pipeline: unknown): boolean => JSON.stringify(pipeline).includes('"byModelTypeDomain"');
 
   /** Fails only the shared cost aggregation; other pipelines run normally. */
   function failCostFacet(): void {
@@ -81,7 +94,7 @@ describe("shared transaction cost aggregation", () => {
     process.on("unhandledRejection", unhandled);
     try {
       failCostFacet();
-      vi.spyOn(Message.collection, "countDocuments").mockRejectedValue(new Error("mongo down"));
+      failMessages("advanced");
       await updateAdvancedMetricsTimed();
       await new Promise((resolve) => setTimeout(resolve, 50));
       expect(unhandled).not.toHaveBeenCalled();

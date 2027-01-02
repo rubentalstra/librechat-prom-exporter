@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Much lower MongoDB load from the advanced scrape.** It ran ~30 aggregations against `messages` per tick, a dozen over the whole collection. Now:
+  - every 5min/1d/7d/30d metric comes from three aggregations over the last 30 days of `messages` (on the `createdAt` index) and one over 30 days of `transactions`;
+  - every all-time metric comes from one `$facet` pass over `messages` and one over `transactions`, run every `ALLTIME_REFRESH_INTERVAL`;
+  - the "users by domain" `$facet`, which read every message on every tick with no usable index, is gone;
+  - per-user breakdowns (agent usage, cost and tokens by email domain) are joined to `users` server-side and returned per domain, so they stay inside those two passes;
+  - cost by agent is joined server-side (`$lookup` on `conversations.conversationId`) instead of loading every agent conversation into memory and sending its ids back as a `$in` list, which also cuts exporter memory.
+- Recommended indexes: dropped `conversations.agent_id`, `messages.model`, `messages.{isCreatedByUser,createdAt}` and `transactions.conversationId` (no longer used); added `conversations.conversationId`.
+
+### Added
+
+- **`ALLTIME_REFRESH_INTERVAL`**: how often the all-time (whole-collection) queries run. Defaults to `ADVANCED_REFRESH_INTERVAL`, so behaviour is unchanged until it is raised.
+
+### Fixed
+
+- With many users, the per-user branch of the all-time transactions `$facet` could exceed MongoDB's 100 MB `$facet` output limit and fail the advanced scrape. Per-user rows are now reduced to per-domain totals inside MongoDB.
+
 ## [0.11.0] - 2026-12-23
 
 ### Added
