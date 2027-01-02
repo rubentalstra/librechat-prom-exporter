@@ -14,12 +14,12 @@ This page assumes you've read [Architecture](./architecture) — especially the 
 
 ## 1. Decide the tier
 
-| Question                                                                                            | Tier                                                                                              |
-| --------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
-| Is it a single `countDocuments` with no `$match`?                                                   | **Basic** (`src/metrics/basicMetrics.ts`)                                                         |
-| Is it a `countDocuments` with a small `$match` (e.g. `{ error: true }`)?                            | Either — basic if the filter is index-served and the count matters every 30 s; advanced otherwise |
-| Does it use `aggregate(...)`, `$facet`, `distinct`, `find().lean()` and group in JS?                | **Advanced** (`src/metrics/advancedMetrics.ts`)                                                   |
-| Does it reference data the advanced scrape has already loaded (`userIdToEmail`, `convIdToAgentId`)? | **Advanced**, after the map load                                                                  |
+| Question                                                                                     | Tier                                                                                              |
+| -------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| Is it a single `countDocuments` with no `$match`?                                            | **Basic** (`src/metrics/basicMetrics.ts`)                                                         |
+| Is it a `countDocuments` with a small `$match` (e.g. `{ error: true }`)?                     | Either — basic if the filter is index-served and the count matters every 30 s; advanced otherwise |
+| Does it use `aggregate(...)`, `$facet`, `distinct`, `find().lean()` and group in JS?         | **Advanced** (`src/metrics/advancedMetrics.ts`)                                                   |
+| Does it reference data the advanced scrape has already loaded (`userIdToEmail`, `agentMap`)? | **Advanced**, after the map load                                                                  |
 
 When in doubt, go advanced — the advanced scrape's 5-min cadence is the right place for anything that can't complete in well under a second.
 
@@ -112,7 +112,7 @@ Any aggregation that `$group`s across the entire `messages` or `transactions` co
 
 ### If you need user emails
 
-**Don't `$lookup` against `users`.** Use the pre-loaded `userIdToEmail` map:
+**Don't `$lookup` against `users` per document.** For windowed queries, use the pre-loaded `userIdToEmail` map:
 
 ```ts
 for (const row of myAgg) {
@@ -122,7 +122,7 @@ for (const row of myAgg) {
 }
 ```
 
-See `extractEmailDomain` at `src/metrics/util.ts`. The Architecture page explains why (six existing `$lookup`s were rewritten this way).
+See `extractEmailDomain` at `src/metrics/util.ts`. For all-time breakdowns, see [Joining users, agents and conversations](./architecture#joining-users-agents-and-conversations).
 
 ## 5. Index assertion (if your query needs one)
 

@@ -1,0 +1,68 @@
+---
+title: Local (from source)
+description: Run the exporter directly with Node.js — useful for development.
+sidebar_position: 2
+---
+
+# Local setup
+
+For development, debugging, or when you want to run the exporter outside Docker.
+
+## 1. Clone
+
+```bash
+git clone https://github.com/rubentalstra/librechat-prom-exporter.git
+cd librechat-prom-exporter
+```
+
+## 2. Install
+
+Requires Node.js 26 LTS or later, which `.nvmrc` selects. The pnpm version (12.30.1) is pinned in `package.json` and provided by Corepack.
+
+```bash
+nvm install  # installs and selects Node 26 LTS from .nvmrc
+npm install -g corepack@0.37.0  # one-time; Node 26 doesn't bundle Corepack
+corepack enable
+pnpm install --frozen-lockfile
+```
+
+## 3. Configure
+
+```bash
+cp .env.example .env
+```
+
+Edit `.env` with your `MONGO_URI` and any optional settings. Full reference: [Environment variables](../reference/environment-variables).
+
+## 4. Build
+
+```bash
+pnpm build
+```
+
+## 5. Run
+
+```bash
+pnpm start
+```
+
+The exporter listens on the configured port (`9087` in `.env.example`; `3000` if `PORT` is unset). Hit `http://localhost:9087/health` and `http://localhost:9087/metrics` to confirm.
+
+## Dev loop
+
+For iterative development, skip the build step — `tsx watch` recompiles on save:
+
+```bash
+pnpm dev
+```
+
+## Running the test suite
+
+```bash
+pnpm lint        # ESLint (zero warnings target)
+pnpm typecheck   # tsc --noEmit
+pnpm test:run    # Vitest, one-shot
+pnpm test        # Vitest watch mode
+```
+
+Pre-commit hooks (husky + lint-staged) format + lint staged TypeScript files automatically.

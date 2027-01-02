@@ -6,8 +6,8 @@ Security fixes are released for the latest minor version only. Older versions do
 
 | Version | Supported |
 | ------- | --------- |
-| 0.11.x  | Yes       |
-| < 0.11  | No        |
+| 0.12.x  | Yes       |
+| < 0.12  | No        |
 
 ## Reporting a Vulnerability
 

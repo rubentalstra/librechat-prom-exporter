@@ -16,6 +16,10 @@ Sets `maxPoolSize` on the mongoose connection. The advanced scrape fans many agg
 
 The heavy `$facet` aggregations run at this cadence. On very large message/transaction collections you may want this longer (e.g. `600000` for 10-minute granularity) to reduce Mongo load. The basic counts continue to refresh on `REFRESH_INTERVAL`.
 
+## `ALLTIME_REFRESH_INTERVAL` (default `ADVANCED_REFRESH_INTERVAL`)
+
+Controls the advanced queries that read whole collections, such as total cost, total tokens and usage per model. Their cost grows with your history, so on large deployments set this to an hour or more (e.g. `3600000`). Metrics for the last 5 minutes to 30 days keep refreshing on `ADVANCED_REFRESH_INTERVAL`, and all-time gauges keep their last value in between. Values below `ADVANCED_REFRESH_INTERVAL` are raised to it.
+
 ## `REFRESH_INTERVAL` (default `30000`)
 
 The default exact count walks the `_id_` index for each unfiltered collection. This avoids reading full documents but still scales with the number of entries.
@@ -38,5 +42,5 @@ Each tier (basic / advanced / cardinality) holds a per-tier "running" flag and *
 
 Persistent skipping means the scrape budget is too tight — either:
 
-- raise `ADVANCED_REFRESH_INTERVAL`, or
+- raise `ALLTIME_REFRESH_INTERVAL` or `ADVANCED_REFRESH_INTERVAL`, or
 - look at index coverage via the `librechat_exporter_missing_indexes` gauge and add the recommended indexes Mongo-side.
