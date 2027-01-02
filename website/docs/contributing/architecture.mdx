@@ -35,7 +35,7 @@ src/
 The exporter runs three independent scrape loops at different cadences:
 
 - **Basic** (`src/metrics/basicMetrics.ts`) — one `countBasic` call per collection, on `REFRESH_INTERVAL` (default 30 s).
-- **Advanced** (`src/metrics/advancedMetrics.ts`) — heavy `$facet` aggregations, on `ADVANCED_REFRESH_INTERVAL` (default `REFRESH_INTERVAL × 10`, i.e. 5 min).
+- **Advanced** (`src/metrics/advancedMetrics.ts`) — heavy `$facet` aggregations, on `ADVANCED_REFRESH_INTERVAL` (default `REFRESH_INTERVAL × 10`, i.e. 5 min). Queries over whole collections run on the slower `ALLTIME_REFRESH_INTERVAL`.
 - **Cardinality** (`src/metrics/cardinalityMetrics.ts`) — per-user metrics, on `CARDINALITY_REFRESH_INTERVAL` (default `ADVANCED_REFRESH_INTERVAL`). Issues no queries unless `EMIT_PER_USER_METRICS=true`.
 
 They run on **separate** `setInterval`s so a slow cycle in one tier never delays another.
@@ -68,17 +68,13 @@ sequenceDiagram
     T2->>A: tick
     activate A
     Note over A: Reentrancy guard:<br/>skip if previous still running
-    A->>A: Load userIdToEmail map<br/>(once, used across all facets)
-    A->>A: Kick costCombinedAggPromise<br/>(eagerly, overlaps with later work)
-    par lighter aggregations
-        A->>A: Message metrics
-    and
-        A->>A: User domain bucketing
-    and
-        A->>A: Agent / model usage
-    end
-    A->>A: Await costCombinedAggPromise<br/>(already resolved by now)
+    A->>A: Load user and agent maps<br/>(once per scrape)
+    A->>A: Windowed queries (last 30 days)
     A->>Reg: gauge.set(...)
+    opt ALLTIME_REFRESH_INTERVAL elapsed
+        A->>A: All-time queries (whole collections)
+        A->>Reg: gauge.set(...)
+    end
     A-->>T2: done (10-60s)
     deactivate A
 
@@ -86,22 +82,21 @@ sequenceDiagram
     Reg-->>P: text/plain
 ```
 
-## In-JS joins instead of `$lookup`
+## Windowed and all-time queries
 
-Two maps are built early in the advanced scrape and reused across later aggregations:
+The advanced scrape groups its queries by how much data they read:
 
-- `userIdToEmail` — from `User.find({}, { email: 1 })`.
-- `convIdToAgentId` — from `Conversation.find({ agent_id: { $exists: true, $ne: null } }, ...)`.
+- **Windowed** (every `ADVANCED_REFRESH_INTERVAL`) — everything over the last 5 minutes, 24 hours, 7 days or 30 days. These queries use the `createdAt` index and never read older documents.
+- **All-time** (every `ALLTIME_REFRESH_INTERVAL`, which defaults to `ADVANCED_REFRESH_INTERVAL`) — one `$facet` pass over `messages`, one over `transactions`, and the conversation, file and tool-call scans. Between runs their gauges keep the last value.
 
-This was a deliberate optimization — re-running `$lookup` against `users` or `conversations` inside every aggregation was the bottleneck. **Prefer this pattern when adding metrics that need user-email or conversation-agent context.** Six existing `$lookup`s were rewritten to use the maps in PR #206; that pattern is now the standard.
+**When you add a metric, extend an existing pipeline where you can** instead of adding another scan. If a query reads a whole collection, put it after the `if (!runAllTime)` return.
 
-## Eager-kickoff promise pattern
+If an all-time query fails, the scrape counts as failed and the all-time queries run again on the next tick.
 
-The Transactions `$facet` (`costCombinedAggPromise`) is started **before** the lighter aggregations and awaited later in both the Token-usage and Cost sections. This lets the heavy query overlap with cheaper work.
+## Joining users, agents and conversations
 
-:::warning[Don't await it at the kickoff site]
-A common bug when adding metrics: accidentally `await`ing `costCombinedAggPromise` immediately. That defeats the overlap. Capture the promise, then await it where the result is consumed.
-:::
+- **Small results: join in JS.** `userIdToEmail` and `agentMap` are loaded once per scrape. Use them when a pipeline returns few rows, as the windowed queries do.
+- **All-time per-user or per-conversation breakdowns: join in MongoDB, after grouping.** Use `userDomainStages()` to add an email domain to grouped rows, then group again by domain. This runs one indexed lookup per user instead of one per document, and keeps per-user rows out of the `$facet` output, which MongoDB caps at 100 MB.
 
 ## `allowDiskUse: true`
 
@@ -109,9 +104,9 @@ The biggest `$facet`s pass `{ allowDiskUse: true }` because they exceed Mongo's 
 
 ## Section timing inside advanced
 
-`updateAdvancedMetrics` walks through ~40 marked "sections" and calls a local `__mark(label)` between them. Each mark observes `librechat_exporter_section_duration_seconds{section=...}`.
+`updateAdvancedMetrics` walks through its marked "sections" and calls a local `__mark(label)` between them. Each mark observes `librechat_exporter_section_duration_seconds{section=...}`.
 
-The label is **stripped of trailing parentheticals** via regex (e.g. `"User map loaded (1020 users)"` → `"User map loaded"`) to prevent dynamic counts from blowing up histogram cardinality. **If you add a new section label, keep variable parts inside `(...)`** so they get stripped.
+The label is **stripped of trailing parentheticals** via regex (e.g. `"Lookups loaded (1020 users, 12 agents)"` → `"Lookups loaded"`) to prevent dynamic counts from blowing up histogram cardinality. **If you add a new section label, keep variable parts inside `(...)`** so they get stripped.
 
 ## Cardinality gates
 

@@ -7,15 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.12.0] - 2027-01-02
+
 ### Changed
 
-- **Much lower MongoDB load from the advanced scrape.** It ran ~30 aggregations against `messages` per tick, a dozen over the whole collection. Now:
+- **Much lower MongoDB load from the advanced scrape** ([#255](https://github.com/rubentalstra/librechat-prom-exporter/pull/255)). It ran ~30 aggregations against `messages` per tick, a dozen over the whole collection. Now:
   - every 5min/1d/7d/30d metric comes from three aggregations over the last 30 days of `messages` (on the `createdAt` index) and one over 30 days of `transactions`;
   - every all-time metric comes from one `$facet` pass over `messages` and one over `transactions`, run every `ALLTIME_REFRESH_INTERVAL`;
   - the "users by domain" `$facet`, which read every message on every tick with no usable index, is gone;
   - per-user breakdowns (agent usage, cost and tokens by email domain) are joined to `users` server-side and returned per domain, so they stay inside those two passes;
   - cost by agent is joined server-side (`$lookup` on `conversations.conversationId`) instead of loading every agent conversation into memory and sending its ids back as a `$in` list, which also cuts exporter memory.
 - Recommended indexes: dropped `conversations.agent_id`, `messages.model`, `messages.{isCreatedByUser,createdAt}` and `transactions.conversationId` (no longer used); added `conversations.conversationId`.
+- The `section` label values of `librechat_exporter_section_duration_seconds` changed with the new query layout. Update any dashboard or alert that filters on them.
+- `librechat_unique_users_count` and its 1d, 7d and 30d variants now count all messages without a `user` as one user; they were skipped before.
+- Updated the Chainguard Node runtime image ([#256](https://github.com/rubentalstra/librechat-prom-exporter/pull/256)) and development dependencies ([#257](https://github.com/rubentalstra/librechat-prom-exporter/pull/257)).
 
 ### Added
 
@@ -112,7 +117,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 See the [v0.9.0 GitHub Release](https://github.com/rubentalstra/librechat-prom-exporter/releases/tag/v0.9.0) for notes — releases up to and including v0.9.0 lived only in GitHub Releases.
 
-[Unreleased]: https://github.com/rubentalstra/librechat-prom-exporter/compare/v0.11.0...HEAD
+[Unreleased]: https://github.com/rubentalstra/librechat-prom-exporter/compare/v0.12.0...HEAD
+[0.12.0]: https://github.com/rubentalstra/librechat-prom-exporter/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/rubentalstra/librechat-prom-exporter/compare/v0.10.3...v0.11.0
 [0.10.3]: https://github.com/rubentalstra/librechat-prom-exporter/compare/v0.10.2...v0.10.3
 [0.10.2]: https://github.com/rubentalstra/librechat-prom-exporter/compare/v0.10.1...v0.10.2

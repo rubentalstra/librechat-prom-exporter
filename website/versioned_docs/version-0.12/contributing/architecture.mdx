@@ -1,0 +1,189 @@
+---
+title: Architecture
+description: Why the code is shaped the way it is. Three scrape loops, eager-kickoff promise pattern, in-JS joins, cardinality gates, ESM gotchas.
+sidebar_position: 3
+---
+
+# Architecture
+
+This page is required reading before any non-trivial code change. Most code patterns here exist for a specific reason — usually performance on real-world LibreChat installs with millions of messages.
+
+## Overview
+
+The exporter is a **single-process Express + Mongoose server** (`src/index.ts`) that scrapes a LibreChat MongoDB on three independent timers and exposes the result on `/metrics`. It owns no schemas — all Mongoose models come from `@librechat/data-schemas` via `createModels(mongoose)` in `src/models/index.ts`.
+
+```
+src/
+├── index.ts               # Express server, three timers, graceful shutdown
+├── config.ts              # zod env schema, fail-fast at boot
+├── logger.ts              # pino singleton (JSON in prod, pretty in dev)
+├── models/index.ts        # Re-exports models from @librechat/data-schemas
+├── middleware/
+│   └── metricsAuth.ts     # Optional auth: bearer / basic / OAuth2 / IP allowlist
+└── metrics/
+    ├── index.ts           # Orchestrates timed scrapes; reentrancy guards
+    ├── basicMetrics.ts    # one count per collection
+    ├── advancedMetrics.ts # heavy aggregations
+    ├── cardinalityMetrics.ts # Per-user metrics, off by default
+    ├── tenantHooks.ts     # Optional schema-level tenant scoping
+    ├── indexAssertions.ts # Warns on missing recommended Mongo indexes
+    └── util.ts            # Email-domain and user-label helpers
+```
+
+## Three scrape loops
+
+The exporter runs three independent scrape loops at different cadences:
+
+- **Basic** (`src/metrics/basicMetrics.ts`) — one `countBasic` call per collection, on `REFRESH_INTERVAL` (default 30 s).
+- **Advanced** (`src/metrics/advancedMetrics.ts`) — heavy `$facet` aggregations, on `ADVANCED_REFRESH_INTERVAL` (default `REFRESH_INTERVAL × 10`, i.e. 5 min). Queries over whole collections run on the slower `ALLTIME_REFRESH_INTERVAL`.
+- **Cardinality** (`src/metrics/cardinalityMetrics.ts`) — per-user metrics, on `CARDINALITY_REFRESH_INTERVAL` (default `ADVANCED_REFRESH_INTERVAL`). Issues no queries unless `EMIT_PER_USER_METRICS=true`.
+
+They run on **separate** `setInterval`s so a slow cycle in one tier never delays another.
+
+`src/metrics/index.ts` wraps each with `updateBasicMetricsTimed` / `updateAdvancedMetricsTimed` / `updateCardinalityMetricsTimed`, which:
+
+- Hold a per-tier `basicRunning` / `advancedRunning` / `cardinalityRunning` boolean as a **reentrancy guard** (skips the tick if the previous one is still in flight).
+- Record duration into `librechat_exporter_scrape_duration_seconds{metric_group=...}` and bump `librechat_exporter_scrape_errors_total` on throw.
+- `waitForIdle()` is used by the shutdown handler to drain in-flight scrapes before disconnecting Mongo.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant T1 as Basic timer<br/>(every 30s)
+    participant T2 as Advanced timer<br/>(every 5min)
+    participant B as basicMetrics<br/>(countBasic × N)
+    participant A as advancedMetrics<br/>($facet × N)
+    participant Reg as Prom registry
+    participant P as Prometheus
+
+    Note over T1,T2: Independent timers, no shared lock<br/>(cardinality timer omitted, off by default)
+
+    T1->>B: tick
+    activate B
+    B->>B: Promise.all(N × countBasic)
+    B->>Reg: gauge.set(...)
+    B-->>T1: done (≤1s)
+    deactivate B
+
+    T2->>A: tick
+    activate A
+    Note over A: Reentrancy guard:<br/>skip if previous still running
+    A->>A: Load user and agent maps<br/>(once per scrape)
+    A->>A: Windowed queries (last 30 days)
+    A->>Reg: gauge.set(...)
+    opt ALLTIME_REFRESH_INTERVAL elapsed
+        A->>A: All-time queries (whole collections)
+        A->>Reg: gauge.set(...)
+    end
+    A-->>T2: done (10-60s)
+    deactivate A
+
+    P-->>Reg: GET /metrics (15s)
+    Reg-->>P: text/plain
+```
+
+## Windowed and all-time queries
+
+The advanced scrape groups its queries by how much data they read:
+
+- **Windowed** (every `ADVANCED_REFRESH_INTERVAL`) — everything over the last 5 minutes, 24 hours, 7 days or 30 days. These queries use the `createdAt` index and never read older documents.
+- **All-time** (every `ALLTIME_REFRESH_INTERVAL`, which defaults to `ADVANCED_REFRESH_INTERVAL`) — one `$facet` pass over `messages`, one over `transactions`, and the conversation, file and tool-call scans. Between runs their gauges keep the last value.
+
+**When you add a metric, extend an existing pipeline where you can** instead of adding another scan. If a query reads a whole collection, put it after the `if (!runAllTime)` return.
+
+If an all-time query fails, the scrape counts as failed and the all-time queries run again on the next tick.
+
+## Joining users, agents and conversations
+
+- **Small results: join in JS.** `userIdToEmail` and `agentMap` are loaded once per scrape. Use them when a pipeline returns few rows, as the windowed queries do.
+- **All-time per-user or per-conversation breakdowns: join in MongoDB, after grouping.** Use `userDomainStages()` to add an email domain to grouped rows, then group again by domain. This runs one indexed lookup per user instead of one per document, and keeps per-user rows out of the `$facet` output, which MongoDB caps at 100 MB.
+
+## `allowDiskUse: true`
+
+The biggest `$facet`s pass `{ allowDiskUse: true }` because they exceed Mongo's 100 MB in-memory aggregation limit on real-world LibreChat installs. **Keep this on for any new pipeline that fans out via `$facet` or groups across the full Transactions/Messages collection.**
+
+## Section timing inside advanced
+
+`updateAdvancedMetrics` walks through its marked "sections" and calls a local `__mark(label)` between them. Each mark observes `librechat_exporter_section_duration_seconds{section=...}`.
+
+The label is **stripped of trailing parentheticals** via regex (e.g. `"Lookups loaded (1020 users, 12 agents)"` → `"Lookups loaded"`) to prevent dynamic counts from blowing up histogram cardinality. **If you add a new section label, keep variable parts inside `(...)`** so they get stripped.
+
+## Cardinality gates
+
+Two env flags exist specifically to control Prometheus series count:
+
+- **`EMIT_PER_USER_METRICS=true`** enables five `id`-labeled gauges (one series per user — unbounded). Default off. The `*_by_email_domain` variants are bounded by company domains and stay on.
+- **`TENANT_ID=<id>`** installs schema-level pre-hooks (`src/metrics/tenantHooks.ts`) that inject `{ $match: { tenantId } }` into every `aggregate`, `find*`, `count*`, and `distinct` for every model. They are registered before the models are compiled, because Mongoose ignores hooks added later. **Caveat:** `estimatedDocumentCount()` is tenant-blind by design (collection metadata, accepts no filter). Use `countBasic` for basic collection totals. It explicitly filters by tenant when configured. Only unscoped totals can use the `_id_` hint or opt into estimates via `ESTIMATE_BASIC_COUNTS`.
+
+When you add a new metric that includes a user-level label, decide up front whether it goes behind `EMIT_PER_USER_METRICS` (per-user) or stays default-on (per-domain only). See [Adding a metric → Cardinality budget](./adding-a-metric#cardinality-budget) for the decision rule.
+
+## Index assertions
+
+`src/metrics/indexAssertions.ts` runs once after Mongo connect. Each missing recommended index is logged and exposed as `librechat_exporter_missing_indexes{collection,key}=1`. **Add a new entry here when you introduce a query that scans a large collection** — saves real ops people real time.
+
+## Auth middleware decision tree
+
+The `metricsAuth` middleware in `src/middleware/metricsAuth.ts` handles four optional methods, evaluated in this order:
+
+```mermaid
+flowchart TD
+  Start([Incoming request to /metrics]) --> AnyEnv{Any auth<br/>env var set?}
+  AnyEnv -- No --> Allow1[next - public access]
+  AnyEnv -- Yes --> IpEnv{IP allowlist<br/>configured?}
+
+  IpEnv -- Yes --> IpCheck{Client IP<br/>in allowlist?}
+  IpCheck -- No --> Deny403[403 Forbidden]
+  IpCheck -- Yes --> TokenEnv
+
+  IpEnv -- No --> TokenEnv{Token method<br/>configured?}
+  TokenEnv -- No --> Allow2[next - IP-only auth passed]
+  TokenEnv -- Yes --> HasHeader{Authorization<br/>header present?}
+
+  HasHeader -- No --> Deny401[401 with<br/>WWW-Authenticate]
+  HasHeader -- Yes --> Scheme{Scheme?}
+
+  Scheme -- Basic --> BasicCmp{Constant-time<br/>credential match?}
+  BasicCmp -- Yes --> Allow3[next]
+  BasicCmp -- No --> Deny401
+
+  Scheme -- Bearer --> BearerStatic{Static token<br/>configured?}
+  BearerStatic -- Yes --> StaticCmp{Constant-time<br/>token match?}
+  StaticCmp -- Yes --> Allow4[next]
+  StaticCmp -- No --> OauthCheck
+
+  BearerStatic -- No --> OauthCheck{OAuth2 / OIDC<br/>configured?}
+  OauthCheck -- Yes --> JwtVerify{JWT verify against JWKS<br/>+ aud + iss + scopes}
+  JwtVerify -- Pass --> Allow5[next]
+  JwtVerify -- Missing scope --> Deny403
+  JwtVerify -- Invalid token --> Deny401
+  OauthCheck -- No --> Deny401
+```
+
+Constant-time comparison is via `crypto.timingSafeEqual` to defeat timing oracles. JWKS verification uses `jose.createRemoteJWKSet` with 10-min caching + automatic key rotation. Reject logging is rate-limited to ~1/sec to prevent log floods under brute-force.
+
+## ESM and NodeNext gotchas
+
+- **`"type": "module"`** in `package.json` + **`"module": "NodeNext"`** in tsconfig.
+- **All relative imports in `.ts` source must end in `.js`** (e.g. `from "./metrics/util.js"`). NodeNext requires the emitted-extension form even in source. Imports without `.js` fail type checking.
+- Top-level `await` is fine. The entrypoint uses fire-and-forget `mongoose.connect().then(...)` rather than awaiting it.
+
+## Lint rules worth knowing
+
+`eslint.config.mjs` enforces (as errors, not warnings):
+
+- `max-len: 120`
+- `curly: all`
+- `semi: always`
+- `comma-dangle: always-multiline`
+- `object-curly-spacing: always`
+- `no-multiple-empty-lines: 1`
+- `no-console: error` (use `logger().*` instead)
+- `import-x/order` (alphabetized groups)
+
+`@typescript-eslint/no-explicit-any` and `no-unused-expressions` are intentionally **off** for `.ts` files because Mongoose aggregation result shapes don't always have a clean type.
+
+## Operational config
+
+- **MongoDB 7+ required.** Percentile gauges silently emit 0 on older Mongo because they use the `$percentile` operator.
+- **`/health`** returns 200 only when `mongoose.connection.readyState === 1`; 503 otherwise. `serverSelectionTimeoutMS` is forced to 5 s (vs. mongoose default 30 s) so `/health` flips fast during an outage.
+- **Graceful shutdown** on SIGTERM/SIGINT: clears timers, closes the HTTP server, `waitForIdle()`s in-flight scrapes, then `mongoose.disconnect()`.
